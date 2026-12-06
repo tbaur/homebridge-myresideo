@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.2](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.1...v2.1.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* retry PagerDuty signal writes that fail ([#132](https://github.com/tbaur/homebridge-myresideo/issues/132)) ([b21f774](https://github.com/tbaur/homebridge-myresideo/commit/b21f7746bf5a0f99a81eae11d8027944490b658a))
+
 ## [2.1.1](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.0...v2.1.1) (2026-10-31)
 
 
