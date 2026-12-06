@@ -12,7 +12,7 @@
  * It does not read the store. A detector name never enters a summary.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ResideoSignals = exports.CLOUD_DEGRADED_MIN_DETECTORS = exports.CLOUD_DEGRADED_SUMMARY = exports.CLOUD_OFFLINE_SUMMARY = exports.AUTH_CREDENTIALS_SUMMARY = exports.AUTH_FORBIDDEN_SUMMARY = exports.AUTH_REJECTED_SUMMARY = exports.LOW_BATTERY_SUMMARY = exports.DETECTOR_OFFLINE_SUMMARY = exports.LEAK_SUMMARY = exports.CLOUD_WRITE_RETRY_MS = exports.CLOUD_OFFLINE_GRACE_MS = exports.SIGNAL_CLOUD_OFFLINE = exports.SIGNAL_AUTH_FAILED = exports.SIGNAL_LOW_BATTERY = exports.SIGNAL_DETECTOR_OFFLINE = exports.SIGNAL_LEAK = exports.PAGERDUTY_STARTUP_LOG = void 0;
+exports.ResideoSignals = exports.CLOUD_DEGRADED_MIN_DETECTORS = exports.CLOUD_DEGRADED_SUMMARY = exports.CLOUD_OFFLINE_SUMMARY = exports.AUTH_CREDENTIALS_SUMMARY = exports.AUTH_FORBIDDEN_SUMMARY = exports.AUTH_REJECTED_SUMMARY = exports.LOW_BATTERY_SUMMARY = exports.DETECTOR_OFFLINE_SUMMARY = exports.LEAK_SUMMARY = exports.CLOUD_OFFLINE_GRACE_MS = exports.SIGNAL_CLOUD_OFFLINE = exports.SIGNAL_AUTH_FAILED = exports.SIGNAL_LOW_BATTERY = exports.SIGNAL_DETECTOR_OFFLINE = exports.SIGNAL_LEAK = exports.PAGERDUTY_STARTUP_LOG = void 0;
 exports.signalFailureFrom = signalFailureFrom;
 exports.createResideoSignals = createResideoSignals;
 const errors_1 = require("./errors");
@@ -27,8 +27,6 @@ exports.SIGNAL_AUTH_FAILED = 'auth-failed';
 exports.SIGNAL_CLOUD_OFFLINE = 'cloud-offline';
 /** How long a detector body must stay absent before cloud-offline turns on. */
 exports.CLOUD_OFFLINE_GRACE_MS = 5 * 60 * 1000;
-/** How often to retry the cloud-offline write while that outage is still on. */
-exports.CLOUD_WRITE_RETRY_MS = 30 * 1000;
 exports.LEAK_SUMMARY = 'A water leak detector is wet.';
 exports.DETECTOR_OFFLINE_SUMMARY = 'A water leak detector is offline.';
 exports.LOW_BATTERY_SUMMARY = 'A water leak detector battery is low.';
@@ -86,7 +84,6 @@ class ResideoSignals {
     /** Detector ids whose current reading may justify a clear. */
     #covered = new Set();
     #offlineTimer = null;
-    #cloudRetry = null;
     #isCloudOfflineConfirmed = false;
     /** Resideo answered, but reported every published detector offline. */
     #isCloudDegraded = false;
@@ -256,7 +253,6 @@ class ResideoSignals {
         this.#authFailure = failure;
         this.#isCloudOfflineConfirmed = false;
         this.#clearOfflineTimer();
-        this.#clearCloudRetry();
         this.#writeAuth(true);
         this.#writeCloud();
     }
@@ -272,7 +268,6 @@ class ResideoSignals {
         }
         this.#isCloudOfflineConfirmed = false;
         this.#clearOfflineTimer();
-        this.#clearCloudRetry();
         this.#writeCloud();
     }
     /**
@@ -310,7 +305,6 @@ class ResideoSignals {
         }
         this.#isClosed = true;
         this.#clearOfflineTimer();
-        this.#clearCloudRetry();
         this.#writer.close();
     }
     #writeHouse(leak, offline, lowBattery) {
@@ -376,7 +370,6 @@ class ResideoSignals {
             }
             this.#isCloudOfflineConfirmed = true;
             this.#writeCloud();
-            this.#scheduleCloudRetry();
         }, this.#graceMs);
         this.#offlineTimer.unref?.();
     }
@@ -384,32 +377,6 @@ class ResideoSignals {
         if (this.#offlineTimer !== null) {
             clearTimeout(this.#offlineTimer);
             this.#offlineTimer = null;
-        }
-    }
-    /**
-     * Try the cloud-offline write again while the outage is still on.
-     *
-     * The store writer skips a repeat once the row is in place, and retries the
-     * sqlite write when the previous attempt never landed.
-     */
-    #scheduleCloudRetry() {
-        if (this.#cloudRetry !== null || this.#isClosed) {
-            return;
-        }
-        this.#cloudRetry = setTimeout(() => {
-            this.#cloudRetry = null;
-            if (this.#isClosed || !this.#isCloudOfflineConfirmed || this.#isAuthRejected) {
-                return;
-            }
-            this.#writeCloud();
-            this.#scheduleCloudRetry();
-        }, exports.CLOUD_WRITE_RETRY_MS);
-        this.#cloudRetry.unref?.();
-    }
-    #clearCloudRetry() {
-        if (this.#cloudRetry !== null) {
-            clearTimeout(this.#cloudRetry);
-            this.#cloudRetry = null;
         }
     }
 }

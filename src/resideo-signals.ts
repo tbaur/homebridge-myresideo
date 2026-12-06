@@ -35,9 +35,6 @@ export const SIGNAL_CLOUD_OFFLINE = 'cloud-offline'
 /** How long a detector body must stay absent before cloud-offline turns on. */
 export const CLOUD_OFFLINE_GRACE_MS = 5 * 60 * 1000
 
-/** How often to retry the cloud-offline write while that outage is still on. */
-export const CLOUD_WRITE_RETRY_MS = 30 * 1000
-
 export const LEAK_SUMMARY = 'A water leak detector is wet.'
 export const DETECTOR_OFFLINE_SUMMARY = 'A water leak detector is offline.'
 export const LOW_BATTERY_SUMMARY = 'A water leak detector battery is low.'
@@ -119,7 +116,6 @@ export class ResideoSignals {
   /** Detector ids whose current reading may justify a clear. */
   readonly #covered = new Set<string>()
   #offlineTimer: ReturnType<typeof setTimeout> | null = null
-  #cloudRetry: ReturnType<typeof setTimeout> | null = null
   #isCloudOfflineConfirmed = false
   /** Resideo answered, but reported every published detector offline. */
   #isCloudDegraded = false
@@ -297,7 +293,6 @@ export class ResideoSignals {
     this.#authFailure = failure
     this.#isCloudOfflineConfirmed = false
     this.#clearOfflineTimer()
-    this.#clearCloudRetry()
     this.#writeAuth(true)
     this.#writeCloud()
   }
@@ -314,7 +309,6 @@ export class ResideoSignals {
     }
     this.#isCloudOfflineConfirmed = false
     this.#clearOfflineTimer()
-    this.#clearCloudRetry()
     this.#writeCloud()
   }
 
@@ -355,7 +349,6 @@ export class ResideoSignals {
     }
     this.#isClosed = true
     this.#clearOfflineTimer()
-    this.#clearCloudRetry()
     this.#writer.close()
   }
 
@@ -429,7 +422,6 @@ export class ResideoSignals {
       }
       this.#isCloudOfflineConfirmed = true
       this.#writeCloud()
-      this.#scheduleCloudRetry()
     }, this.#graceMs)
     this.#offlineTimer.unref?.()
   }
@@ -438,34 +430,6 @@ export class ResideoSignals {
     if (this.#offlineTimer !== null) {
       clearTimeout(this.#offlineTimer)
       this.#offlineTimer = null
-    }
-  }
-
-  /**
-   * Try the cloud-offline write again while the outage is still on.
-   *
-   * The store writer skips a repeat once the row is in place, and retries the
-   * sqlite write when the previous attempt never landed.
-   */
-  #scheduleCloudRetry(): void {
-    if (this.#cloudRetry !== null || this.#isClosed) {
-      return
-    }
-    this.#cloudRetry = setTimeout(() => {
-      this.#cloudRetry = null
-      if (this.#isClosed || !this.#isCloudOfflineConfirmed || this.#isAuthRejected) {
-        return
-      }
-      this.#writeCloud()
-      this.#scheduleCloudRetry()
-    }, CLOUD_WRITE_RETRY_MS)
-    this.#cloudRetry.unref?.()
-  }
-
-  #clearCloudRetry(): void {
-    if (this.#cloudRetry !== null) {
-      clearTimeout(this.#cloudRetry)
-      this.#cloudRetry = null
     }
   }
 }
