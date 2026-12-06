@@ -26,7 +26,6 @@ import {
 import type { SignalState } from '../../src/pagerduty-signals'
 import {
   AUTH_CREDENTIALS_SUMMARY,
-  CLOUD_WRITE_RETRY_MS,
   AUTH_FORBIDDEN_SUMMARY,
   AUTH_REJECTED_SUMMARY,
   CLOUD_DEGRADED_MIN_DETECTORS,
@@ -453,22 +452,20 @@ describe('ResideoSignals', () => {
     expect(JSON.stringify(writer.writes)).not.toContain('Kitchen')
   })
 
-  it('retries the cloud-offline write while the outage continues, and stops after a body arrives', () => {
+  it('writes cloud-offline once when the grace ends, and leaves retrying a failed write to the store writer', () => {
     signals.start()
     jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
-    const activeWrites = (): number => writer.writes
-      .filter(write => write.signal === SIGNAL_CLOUD_OFFLINE && write.state.active)
+    const cloudWrites = (): number => writer.writes
+      .filter(write => write.signal === SIGNAL_CLOUD_OFFLINE)
       .length
-    const afterGrace = activeWrites()
-    expect(afterGrace).toBe(1)
+    expect(cloudWrites()).toBe(1)
+    expect(writer.last(SIGNAL_CLOUD_OFFLINE)?.active).toBe(true)
 
-    jest.advanceTimersByTime(CLOUD_WRITE_RETRY_MS)
-    expect(activeWrites()).toBe(afterGrace + 1)
+    // The store writer retries a write that failed, so nothing here writes on a timer.
+    jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
+    expect(cloudWrites()).toBe(1)
 
     signals.noteReached()
-    const afterReached = writer.writes.length
-    jest.advanceTimersByTime(CLOUD_WRITE_RETRY_MS * 2)
-    expect(writer.writes).toHaveLength(afterReached)
     expect(writer.last(SIGNAL_CLOUD_OFFLINE)?.active).toBe(false)
   })
 
