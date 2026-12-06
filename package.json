@@ -47,7 +47,7 @@
     "deepmerge": "4.1.2",
     "handlebars": "^4.7.10",
     "glob": "^14.0.6",
-    "minimatch": "^11.0.8"
+    "minimatch": "^11.0.10"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",
