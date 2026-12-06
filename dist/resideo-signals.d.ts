@@ -21,8 +21,6 @@ export declare const SIGNAL_AUTH_FAILED = "auth-failed";
 export declare const SIGNAL_CLOUD_OFFLINE = "cloud-offline";
 /** How long a detector body must stay absent before cloud-offline turns on. */
 export declare const CLOUD_OFFLINE_GRACE_MS: number;
-/** How often to retry the cloud-offline write while that outage is still on. */
-export declare const CLOUD_WRITE_RETRY_MS: number;
 export declare const LEAK_SUMMARY = "A water leak detector is wet.";
 export declare const DETECTOR_OFFLINE_SUMMARY = "A water leak detector is offline.";
 export declare const LOW_BATTERY_SUMMARY = "A water leak detector battery is low.";
