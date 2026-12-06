@@ -3,6 +3,10 @@
     "target": "ES2022",
     "module": "commonjs",
     "lib": ["ES2022"],
+    // TypeScript 6 loads no @types package unless it is listed here. The
+    // build used to get Node's types only through a reference in the type
+    // files of fast-srp-hap, a homebridge dependency, and 2.0.5 removed it.
+    "types": ["node"],
     "outDir": "./dist",
     "rootDir": "./src",
     "strict": true,
