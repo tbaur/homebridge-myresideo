@@ -29,7 +29,7 @@ This plugin implements:
 - **Secret redaction in logs** - The API Key and Secret, access and refresh tokens, the `apikey` query parameter, and `Authorization` headers (both `Bearer` and `Basic`) are masked; errors are sanitized before logging
 - **Input validation** - All configuration inputs are validated at startup; invalid config fails fast with a clear message
 - **Request timeouts** - All API calls have bounded timeouts to avoid hanging the event loop
-- **Dependency auditing** - `npm audit` runs in CI on every push and pull request
+- **Dependency auditing** - `npm audit` runs in CI on every push and pull request, and fails on a moderate or worse runtime advisory or a high or worse advisory anywhere in the tree; the publish job repeats the runtime audit
 
 ## Best Practices for Users
 
