@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.3](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.2...v2.1.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* keep lint and test tools away from the published package ([5930b07](https://github.com/tbaur/homebridge-myresideo/commit/5930b0794a026056583eee87acc6f478aeb7fc5b))
+
 ## [2.1.2](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.1...v2.1.2) (2026-12-06)
 
 
