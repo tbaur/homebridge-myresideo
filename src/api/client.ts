@@ -13,9 +13,6 @@
  * breaker so sustained Resideo outages fail fast instead of hammering the API.
  */
 
-import { Buffer } from 'node:buffer'
-import { request as httpsRequest } from 'node:https'
-
 import {
   ApiParseError,
   ApiResponseError,
@@ -44,6 +41,7 @@ import {
   type CircuitBreakerConfig,
   type CircuitBreakerStatus,
 } from './circuit-breaker'
+import { sendHttpsRequest } from './https-request'
 
 /** Minimal logger surface; any subset of methods may be provided. */
 export type ClientLogger = PluginLogger
@@ -383,48 +381,16 @@ function describeUrl(url: string): string {
   }
 }
 
-/** Default transport using Node's native https with a timeout. */
-function defaultTransport(url: string, accessToken: string, timeoutMs: number): Promise<RawResponse> {
-  return new Promise<RawResponse>((resolve, reject) => {
-    const target = new URL(url)
-    const req = httpsRequest(
-      target,
-      {
-        method: 'GET',
-        headers: {
-          'Authorization': `Bearer ${accessToken}`,
-          'Accept': 'application/json',
-        },
-        timeout: timeoutMs,
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        let total = 0
-        res.on('data', (chunk) => {
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-          total += buf.length
-          if (total > MAX_RESPONSE_BODY_BYTES) {
-            // Tear down the response stream as well as the request so the
-            // underlying socket is released immediately instead of lingering.
-            res.destroy()
-            req.destroy()
-            reject(new NetworkError(`Response body exceeded the ${MAX_RESPONSE_BODY_BYTES}-byte limit`))
-            return
-          }
-          chunks.push(buf)
-        })
-        res.on('end', () => resolve({
-          status: res.statusCode ?? 0,
-          body: Buffer.concat(chunks).toString('utf8'),
-          headers: res.headers,
-        }))
-      },
-    )
-    req.on('timeout', () => {
-      req.destroy()
-      reject(new TimeoutError(`Request timed out after ${timeoutMs}ms`))
-    })
-    req.on('error', err => reject(new NetworkError(`Request failed: ${err.message}`, { cause: err })))
-    req.end()
+/** Default transport: one HTTPS GET with a total deadline (see `https-request.ts`). */
+async function defaultTransport(url: string, accessToken: string, timeoutMs: number): Promise<RawResponse> {
+  return sendHttpsRequest(new URL(url), {
+    method: 'GET',
+    headers: {
+      'Authorization': `Bearer ${accessToken}`,
+      'Accept': 'application/json',
+    },
+    timeoutMs,
+    maxBodyBytes: MAX_RESPONSE_BODY_BYTES,
+    label: 'Request',
   })
 }

@@ -15,12 +15,11 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ResideoApiClient = void 0;
-const node_buffer_1 = require("node:buffer");
-const node_https_1 = require("node:https");
 const errors_1 = require("../errors");
 const settings_1 = require("../settings");
 const backoff_1 = require("../utils/backoff");
 const circuit_breaker_1 = require("./circuit-breaker");
+const https_request_1 = require("./https-request");
 /**
  * Errors that should count against the circuit breaker: server-side and
  * connectivity problems. Client errors (4xx) reflect the request, not service
@@ -279,45 +278,17 @@ function describeUrl(url) {
         return 'API';
     }
 }
-/** Default transport using Node's native https with a timeout. */
-function defaultTransport(url, accessToken, timeoutMs) {
-    return new Promise((resolve, reject) => {
-        const target = new URL(url);
-        const req = (0, node_https_1.request)(target, {
-            method: 'GET',
-            headers: {
-                'Authorization': `Bearer ${accessToken}`,
-                'Accept': 'application/json',
-            },
-            timeout: timeoutMs,
-        }, (res) => {
-            const chunks = [];
-            let total = 0;
-            res.on('data', (chunk) => {
-                const buf = node_buffer_1.Buffer.isBuffer(chunk) ? chunk : node_buffer_1.Buffer.from(chunk);
-                total += buf.length;
-                if (total > settings_1.MAX_RESPONSE_BODY_BYTES) {
-                    // Tear down the response stream as well as the request so the
-                    // underlying socket is released immediately instead of lingering.
-                    res.destroy();
-                    req.destroy();
-                    reject(new errors_1.NetworkError(`Response body exceeded the ${settings_1.MAX_RESPONSE_BODY_BYTES}-byte limit`));
-                    return;
-                }
-                chunks.push(buf);
-            });
-            res.on('end', () => resolve({
-                status: res.statusCode ?? 0,
-                body: node_buffer_1.Buffer.concat(chunks).toString('utf8'),
-                headers: res.headers,
-            }));
-        });
-        req.on('timeout', () => {
-            req.destroy();
-            reject(new errors_1.TimeoutError(`Request timed out after ${timeoutMs}ms`));
-        });
-        req.on('error', err => reject(new errors_1.NetworkError(`Request failed: ${err.message}`, { cause: err })));
-        req.end();
+/** Default transport: one HTTPS GET with a total deadline (see `https-request.ts`). */
+async function defaultTransport(url, accessToken, timeoutMs) {
+    return (0, https_request_1.sendHttpsRequest)(new URL(url), {
+        method: 'GET',
+        headers: {
+            'Authorization': `Bearer ${accessToken}`,
+            'Accept': 'application/json',
+        },
+        timeoutMs,
+        maxBodyBytes: settings_1.MAX_RESPONSE_BODY_BYTES,
+        label: 'Request',
     });
 }
 //# sourceMappingURL=client.js.map
