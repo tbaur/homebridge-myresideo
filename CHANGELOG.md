@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.4](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.3...v2.1.4) (2026-12-20)
+
+
+### Bug Fixes
+
+* stop a slow or dropped connection from freezing leak updates ([62982d8](https://github.com/tbaur/homebridge-myresideo/commit/62982d84eec276f713bfe1ccc357942aa8bb29dc))
+
 ## [2.1.3](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.2...v2.1.3) (2026-12-20)
 
 
