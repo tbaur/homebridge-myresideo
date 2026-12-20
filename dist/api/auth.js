@@ -25,10 +25,10 @@ exports.extractAuthorizationCode = extractAuthorizationCode;
 exports.exchangeAuthorizationCode = exchangeAuthorizationCode;
 const node_buffer_1 = require("node:buffer");
 const node_crypto_1 = require("node:crypto");
-const node_https_1 = require("node:https");
 const errors_1 = require("../errors");
 const settings_1 = require("../settings");
 const backoff_1 = require("../utils/backoff");
+const https_request_1 = require("./https-request");
 class TokenManager {
     accessToken;
     refreshToken;
@@ -62,7 +62,9 @@ class TokenManager {
         this.logger = options.logger;
         this.now = options.now ?? Date.now;
         this.maxRefreshAttempts = options.maxRefreshAttempts ?? settings_1.MAX_TOKEN_REFRESH_ATTEMPTS;
-        this.requestToken = options.requestToken ?? defaultRequestToken;
+        const timeoutMs = options.timeoutMs ?? settings_1.DEFAULT_REQUEST_TIMEOUT_MS;
+        this.requestToken = options.requestToken
+            ?? ((formBody, basicAuth) => defaultRequestToken(formBody, basicAuth, timeoutMs));
     }
     /**
      * Return a valid access token, refreshing proactively if the current token is
@@ -296,58 +298,31 @@ async function exchangeAuthorizationCode(options) {
 /**
  * Default token-endpoint requester using Node's native https. POSTs a
  * url-encoded form with a Basic auth header, per the Honeywell Home OAuth2 spec.
+ * The whole exchange shares one deadline (see `https-request.ts`).
  */
-function defaultRequestToken(formBody, basicAuth) {
-    return new Promise((resolve, reject) => {
-        const url = new URL(settings_1.TOKEN_URL);
-        const req = (0, node_https_1.request)(url, {
-            method: 'POST',
-            headers: {
-                'Authorization': `Basic ${basicAuth}`,
-                'Accept': 'application/json',
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Content-Length': String(node_buffer_1.Buffer.byteLength(formBody)),
-            },
-            timeout: settings_1.DEFAULT_REQUEST_TIMEOUT_MS,
-        }, (res) => {
-            const chunks = [];
-            let total = 0;
-            res.on('data', (chunk) => {
-                const buf = node_buffer_1.Buffer.isBuffer(chunk) ? chunk : node_buffer_1.Buffer.from(chunk);
-                total += buf.length;
-                if (total > settings_1.MAX_RESPONSE_BODY_BYTES) {
-                    // Tear down the response stream as well as the request so the
-                    // underlying socket is released immediately instead of lingering.
-                    res.destroy();
-                    req.destroy();
-                    reject(new errors_1.NetworkError(`Token response body exceeded the ${settings_1.MAX_RESPONSE_BODY_BYTES}-byte limit`));
-                    return;
-                }
-                chunks.push(buf);
-            });
-            res.on('end', () => {
-                const raw = node_buffer_1.Buffer.concat(chunks).toString('utf8');
-                const status = res.statusCode ?? 0;
-                if (status >= 400) {
-                    reject(mapTokenError(status, raw, res.headers['retry-after']));
-                    return;
-                }
-                try {
-                    resolve(JSON.parse(raw));
-                }
-                catch (err) {
-                    reject(new errors_1.ApiParseError('Failed to parse token response', { cause: err }));
-                }
-            });
-        });
-        req.on('timeout', () => {
-            req.destroy();
-            reject(new errors_1.TimeoutError(`Token request timed out after ${settings_1.DEFAULT_REQUEST_TIMEOUT_MS}ms`));
-        });
-        req.on('error', err => reject(new errors_1.NetworkError(`Token request failed: ${err.message}`, { cause: err })));
-        req.write(formBody);
-        req.end();
+async function defaultRequestToken(formBody, basicAuth, timeoutMs = settings_1.DEFAULT_REQUEST_TIMEOUT_MS) {
+    const res = await (0, https_request_1.sendHttpsRequest)(new URL(settings_1.TOKEN_URL), {
+        method: 'POST',
+        headers: {
+            'Authorization': `Basic ${basicAuth}`,
+            'Accept': 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Content-Length': String(node_buffer_1.Buffer.byteLength(formBody)),
+        },
+        body: formBody,
+        timeoutMs,
+        maxBodyBytes: settings_1.MAX_RESPONSE_BODY_BYTES,
+        label: 'Token request',
     });
+    if (res.status >= 400) {
+        throw mapTokenError(res.status, res.body, res.headers['retry-after']);
+    }
+    try {
+        return JSON.parse(res.body);
+    }
+    catch (err) {
+        throw new errors_1.ApiParseError('Failed to parse token response', { cause: err });
+    }
 }
 /**
  * Map a non-2xx token-endpoint response to a typed error. Distinguishes an

@@ -8,6 +8,8 @@
  * requester via nock-intercepted endpoints.
  */
 
+import { Readable } from 'node:stream'
+
 import nock from 'nock'
 
 import { TokenManager } from '../../src/api/auth'
@@ -22,6 +24,30 @@ const OVERSIZED_BODY = 'x'.repeat(MAX_RESPONSE_BODY_BYTES + 1)
 // module. An Error created in Jest's vm never reaches https.request, and the
 // request hangs.
 const SOCKET_RESET = 'reset'
+
+/** A body that keeps arriving a byte at a time and never ends. */
+function tricklingBody(): Readable {
+  return new Readable({
+    read() {
+      setTimeout(() => this.push(' '), 20)
+    },
+  })
+}
+
+/** A body whose connection drops after the first bytes arrive. */
+function droppedBody(): Readable {
+  let sent = false
+  return new Readable({
+    read() {
+      if (!sent) {
+        sent = true
+        this.push('{"access_token":"part')
+        return
+      }
+      setTimeout(() => this.destroy(new Error('connection reset')), 10)
+    },
+  })
+}
 
 function stubTokenManager() {
   return {
@@ -125,6 +151,32 @@ describe('TokenManager default requester (native https)', () => {
     })
     await expect(manager.getAccessToken()).rejects.toBeInstanceOf(NetworkError)
   })
+
+  it('raises TimeoutError when the token response trickles in past the deadline', async () => {
+    nock(BASE).post('/oauth2/token').reply(200, () => tricklingBody())
+
+    const manager = new TokenManager({
+      consumerKey: 'key',
+      consumerSecret: 'secret',
+      refreshToken: 'r0',
+      maxRefreshAttempts: 1,
+      timeoutMs: 200,
+    })
+    await expect(manager.getAccessToken()).rejects.toBeInstanceOf(TimeoutError)
+  })
+
+  it('raises NetworkError when the token response connection drops partway', async () => {
+    nock(BASE).post('/oauth2/token').reply(200, () => droppedBody())
+
+    const manager = new TokenManager({
+      consumerKey: 'key',
+      consumerSecret: 'secret',
+      refreshToken: 'r0',
+      maxRefreshAttempts: 1,
+      timeoutMs: 5000,
+    })
+    await expect(manager.getAccessToken()).rejects.toBeInstanceOf(NetworkError)
+  })
 })
 
 describe('ResideoApiClient default transport (native https)', () => {
@@ -163,6 +215,36 @@ describe('ResideoApiClient default transport (native https)', () => {
       maxRetryAttempts: 1,
     })
     await expect(client.getLocations()).rejects.toBeInstanceOf(TimeoutError)
+  })
+
+  it('raises TimeoutError when the body trickles in past the deadline', async () => {
+    nock(BASE)
+      .get('/v2/locations')
+      .query({ apikey: 'my-key' })
+      .reply(200, () => tricklingBody())
+
+    const client = new ResideoApiClient({
+      tokenManager: stubTokenManager(),
+      apikey: 'my-key',
+      timeoutMs: 200,
+      maxRetryAttempts: 1,
+    })
+    await expect(client.getLocations()).rejects.toBeInstanceOf(TimeoutError)
+  })
+
+  it('raises NetworkError when the connection drops partway through the body', async () => {
+    nock(BASE)
+      .get('/v2/locations')
+      .query({ apikey: 'my-key' })
+      .reply(200, () => droppedBody())
+
+    const client = new ResideoApiClient({
+      tokenManager: stubTokenManager(),
+      apikey: 'my-key',
+      timeoutMs: 5000,
+      maxRetryAttempts: 1,
+    })
+    await expect(client.getLocations()).rejects.toBeInstanceOf(NetworkError)
   })
 
   it('raises NetworkError on a socket-level failure', async () => {

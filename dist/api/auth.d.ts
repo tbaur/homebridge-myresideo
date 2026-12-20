@@ -43,6 +43,8 @@ export interface TokenManagerOptions {
     now?: () => number;
     /** Maximum refresh attempts on transient failures. */
     maxRefreshAttempts?: number;
+    /** Total time allowed for one token request, body included. */
+    timeoutMs?: number;
     /**
      * Injectable token-endpoint requester (primarily for tests). Receives the
      * url-encoded form body and the Basic auth header value.
