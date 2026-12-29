@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.6](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.5...v2.1.6) (2026-12-29)
+
+
+### Bug Fixes
+
+* discover detectors when the config or the device list has a bad entry ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep a detector's accessory through a long partial device list ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep location and device IDs out of the log ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep retrying at startup when Resideo refuses a request that can pass ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep showing a leak that an unreachable detector reported ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep the account linked after the platform is renamed ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep the leak page open until a reachable detector reports dry ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep the low-battery page open when the battery dies ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* keep the offline page open when Homebridge restarts ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* report a leak on a detector that Resideo's list leaves out ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+* show No Response when a detector's state is not known ([#151](https://github.com/tbaur/homebridge-myresideo/issues/151)) ([65efc10](https://github.com/tbaur/homebridge-myresideo/commit/65efc10cfa064315d4c60de148e82cdebd6b5a2c))
+
 ## [2.1.5](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.4...v2.1.5) (2026-12-29)
 
 
