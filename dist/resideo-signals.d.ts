@@ -94,6 +94,8 @@ export declare class ResideoSignals {
      * leaves the last reading as it was, so the in-flight poll decides on a clear.
      */
     raiseOnly(device: WaterLeakDetector, isOfflineHeld?: boolean): void;
+    /** False while an open leak page can only be about a leak from before a restart. */
+    get hasLeakBegun(): boolean;
     /** Start a poll. It has not seen a stopped sign-in yet. */
     beginPoll(): void;
     /**
@@ -103,8 +105,8 @@ export declare class ResideoSignals {
      *
      * A detector whose record does not say if it is wet can be what an open leak
      * page from before a restart is about, so it keeps that page open. It does not
-     * keep a leak of this run from ending, or the next leak would not page. If it
-     * is wet after all, its next record that says so pages again.
+     * keep a leak that began in this run from ending, or the next leak would not
+     * page. If it is wet after all, its next record that says so pages again.
      */
     settle(publishedIds: readonly string[]): void;
     /**

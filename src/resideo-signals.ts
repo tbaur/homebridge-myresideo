@@ -128,8 +128,8 @@ export class ResideoSignals {
   #isCloudOfflineConfirmed = false
   /** Resideo answered, but reported every published detector offline. `undefined` until that is known. */
   #isCloudDegraded?: boolean
-  /** This run saw a leak, so an open leak page is not only about one from before a restart. */
-  #hasSeenLeak = false
+  /** A dry detector became wet in this run, so an open leak page is not only about a leak from before a restart. */
+  #hasLeakBegun = false
   #cloudSummary = CLOUD_OFFLINE_SUMMARY
   #isAuthRejected = false
   /** This poll saw a stopped sign-in. noteReached must not clear it. */
@@ -182,8 +182,10 @@ export class ResideoSignals {
     if (this.#isClosed || device.deviceID.length === 0) {
       return
     }
-    const reading = readingFrom(device, isOfflineHeld, this.#readings.get(device.deviceID))
+    const prior = this.#readings.get(device.deviceID)
+    const reading = readingFrom(device, isOfflineHeld, prior)
     this.#readings.set(device.deviceID, reading)
+    this.#noteLeakBegun(prior, reading)
     if (reading.leak) {
       this.#writeLeak(true)
     }
@@ -207,6 +209,7 @@ export class ResideoSignals {
       return
     }
     const prior = this.#readings.get(device.deviceID)
+    this.#noteLeakBegun(prior, next)
     this.#readings.set(device.deviceID, {
       leak: next.leak || prior?.leak,
       offline: next.offline || prior?.offline,
@@ -218,6 +221,11 @@ export class ResideoSignals {
     if (next.lowBattery) {
       this.#writeBattery(true)
     }
+  }
+
+  /** False while an open leak page can only be about a leak from before a restart. */
+  get hasLeakBegun(): boolean {
+    return this.#hasLeakBegun
   }
 
   /** Start a poll. It has not seen a stopped sign-in yet. */
@@ -235,8 +243,8 @@ export class ResideoSignals {
    *
    * A detector whose record does not say if it is wet can be what an open leak
    * page from before a restart is about, so it keeps that page open. It does not
-   * keep a leak of this run from ending, or the next leak would not page. If it
-   * is wet after all, its next record that says so pages again.
+   * keep a leak that began in this run from ending, or the next leak would not
+   * page. If it is wet after all, its next record that says so pages again.
    */
   settle(publishedIds: readonly string[]): void {
     if (this.#isClosed) {
@@ -247,7 +255,7 @@ export class ResideoSignals {
       && readings.every(reading => reading.offline !== false)
     const isEveryDetectorOffline = canAllBeOffline && readings.every(reading => reading.offline === true)
     const leaks = readings.map(({ leak, offline }) =>
-      leak ?? (this.#hasSeenLeak && offline !== undefined ? false : undefined))
+      leak ?? (this.#hasLeakBegun && offline !== undefined ? false : undefined))
     this.#settleSignal(leaks, active => this.#writeLeak(active))
     this.#settleSignal(
       isEveryDetectorOffline ? [] : readings.map(reading => reading.offline),
@@ -354,8 +362,12 @@ export class ResideoSignals {
     this.#writer.close()
   }
 
+  /** One that was already wet, or not known, may have leaked since before a restart. */
+  #noteLeakBegun(prior: Reading | undefined, next: Reading): void {
+    this.#hasLeakBegun ||= prior?.leak === false && next.leak === true
+  }
+
   #writeLeak(active: boolean): void {
-    this.#hasSeenLeak ||= active
     this.#writer.write(SIGNAL_LEAK, { active, severity: 'critical', summary: LEAK_SUMMARY })
   }
 

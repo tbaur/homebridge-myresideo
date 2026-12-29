@@ -31,6 +31,7 @@ import {
 } from './diagnostics/format'
 import {
   AuthenticationError,
+  CircuitBreakerError,
   ConfigurationError,
   ForbiddenError,
   RefreshTokenInvalidError,
@@ -59,6 +60,7 @@ import {
   PLATFORM_NAME,
   PLUGIN_NAME,
   POLL_DEVICE_CONCURRENCY,
+  REFUSED_LIST_INTERVAL_MS,
   STALE_REMOVAL_CONFIRMATIONS,
   STALE_REMOVAL_MIN_MS,
   TOKEN_REFRESH_FAILURE_COOLDOWN_MS,
@@ -146,6 +148,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
   public readonly accessories: PlatformAccessory[] = []
 
   private readonly config: ResideoPlatformConfig
+  /** In the order in which a poll asks for them. */
   private readonly handlers = new Map<string, LeakSensorAccessory>()
   private readonly locationByDevice = new Map<string, number>()
   /** Device IDs whose one-line boot state summary has already been logged, so a
@@ -166,6 +169,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
    * knows whether a detector was missing in between.
    */
   private countedListAt?: number
+  /** When a list was last asked for, by the same clock. */
+  private listAskedAt = 0
 
   private tokenManager?: TokenManager
   private tokenStore?: TokenStore
@@ -361,7 +366,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     const { readAt } = accessory.context
     const ageMs = typeof readAt === 'number' ? Date.now() - readAt : -1
     if (ageMs >= 0 && ageMs < this.readingLimitMs) {
-      this.deviceHold.seed(accessory.context.device as WaterLeakDetector | undefined)
+      this.deviceHold.seed(accessory.context.device as WaterLeakDetector | undefined, ageMs)
     }
   }
 
@@ -402,6 +407,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     // Only the time between two lists in a row that both count is time spent missing.
     const previousListAt = this.countedListAt
     this.countedListAt = undefined
+    this.listAskedAt = performance.now()
     try {
       const locations = await this.client.getLocations()
       // The await above can span a shutdown; if so, stop before wiring anything
@@ -976,6 +982,12 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
           sawBody = true
           ok++
         } catch (err) {
+          if (!(err instanceof CircuitBreakerError) && this.handlers.get(deviceID) === handler) {
+            // Only the first request of a poll can close an open breaker. One that
+            // failed goes last, or it could keep every other detector from being asked.
+            this.handlers.delete(deviceID)
+            this.handlers.set(deviceID, handler)
+          }
           if (this.pendingRemovals.has(deviceID)) {
             // The list left it out, so a refusal is about this detector. It says
             // nothing about the sign-in or about how well Resideo is working.
@@ -1008,6 +1020,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
    * have left the account since the last list. That list is then read again
    * before anything pages. A detector that it still has and that is refused
    * again pages. One that it leaves out is missing, and its refusals do not count.
+   * While such a page is open, the list is read once an hour, because the
+   * detector may leave the account later.
    */
   private judgeRefusals(refusals: readonly Refusal[], isSignInAccepted: boolean): SignInFailure | undefined {
     let auth: SignInFailure | undefined
@@ -1021,7 +1035,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
         this.handleError('poll', err)
       }
     }
-    if (needsList) {
+    const isListOld = performance.now() - this.listAskedAt >= REFUSED_LIST_INTERVAL_MS
+    if (needsList || (auth && isSignInAccepted && isListOld)) {
       this.discoveryAttempt = 0
       this.scheduleDiscoveryRetry()
     }
@@ -1083,13 +1098,15 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
   /**
    * Accessories that decide whether a page can clear.
    *
-   * One that waits for removal and was last known dry is left out: no open leak
-   * page is its own, and it may never be read again. Any other one stays, so a
-   * leak that nobody has seen end keeps its page until the accessory is removed.
+   * One that waits for removal may never be read again, so it counts only while
+   * an open leak page can be its own: when it was last known wet, or when its leak
+   * state is not known and no leak began in this run. A leak that nobody has seen
+   * end then keeps its page until the accessory is removed.
    */
   private publishedDetectorIds(): string[] {
     return this.accessories
-      .filter(accessory => savedLeakState(accessory) !== false || !this.pendingRemovals.has(this.accessoryKey(accessory)))
+      .filter(accessory => !this.pendingRemovals.has(this.accessoryKey(accessory))
+        || (savedLeakState(accessory) ?? this.signals?.hasLeakBegun === false))
       .map(accessory => this.accessoryKey(accessory))
   }
 

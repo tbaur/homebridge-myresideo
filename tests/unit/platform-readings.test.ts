@@ -41,7 +41,8 @@ jest.mock('node:fs', () => ({
 import os from 'node:os'
 
 import { ResideoApiClient, TokenManager } from '../../src/api'
-import { ForbiddenError, NetworkError, RefreshTokenInvalidError } from '../../src/errors'
+import { CircuitBreaker } from '../../src/api/circuit-breaker'
+import { ApiResponseError, ForbiddenError, NetworkError, RefreshTokenInvalidError } from '../../src/errors'
 import ResideoPlatform from '../../src/platform'
 import {
   SIGNAL_AUTH_FAILED,
@@ -181,7 +182,7 @@ async function launch(options: {
   events.didFinishLaunching?.()
   await jest.advanceTimersByTimeAsync(0)
   const accessory = options.cached ?? created[0]
-  return { accessory, log, unregister, events }
+  return { accessory, created, log, unregister, events }
 }
 
 beforeEach(() => {
@@ -365,6 +366,83 @@ describe('a Resideo outage', () => {
     expect(readings(accessory)).toEqual(NOTHING_KNOWN)
   })
 
+  it('does not come back after a restart, when the state was read too long before it', async () => {
+    const first = await launch()
+    mockGetLocations.mockRejectedValue(new NetworkError('down'))
+    mockGetDetector.mockRejectedValue(new NetworkError('down'))
+    await jest.advanceTimersByTimeAsync(9 * MINUTE)
+    first.events.shutdown()
+
+    const cached = afterRestart(first.accessory)
+    await launch({ cached })
+    await jest.advanceTimersByTimeAsync(5 * MINUTE)
+    answerWith(unreachable())
+    for (let minute = 0; minute < 15; minute++) {
+      await jest.advanceTimersByTimeAsync(MINUTE)
+      expect(readings(cached)).toEqual(NOTHING_KNOWN)
+    }
+    expect(read(cached, Service.LeakSensor, StatusActive)).toBe(false)
+  })
+
+  it('does not log a detector as offline, or its alarms as cleared, before the hold is over', async () => {
+    answerWith(healthy({ currentAlarms: [{ type: 'HighHumidity' }] }))
+    const { log } = await launch()
+    mockGetDetector.mockRejectedValue(new NetworkError('down'))
+    await jest.advanceTimersByTimeAsync(5 * HOUR)
+
+    mockGetDetector.mockResolvedValue(unreachable())
+    await jest.advanceTimersByTimeAsync(10 * MINUTE)
+    expect(log.info).not.toHaveBeenCalledWith('Zone One: went offline')
+    expect(log.info).not.toHaveBeenCalledWith('Zone One: alarms cleared')
+
+    await jest.advanceTimersByTimeAsync(4 * MINUTE)
+    expect(log.info).toHaveBeenCalledWith('Zone One: went offline')
+  })
+
+  it('still shows a leak for the length of the hold when the first record after it says unreachable and wet', async () => {
+    const { accessory } = await launch()
+    mockGetDetector.mockRejectedValue(new NetworkError('down'))
+    await jest.advanceTimersByTimeAsync(5 * HOUR)
+
+    mockGetDetector.mockResolvedValueOnce(unreachable({ waterPresent: true })).mockResolvedValue(unreachable())
+    await jest.advanceTimersByTimeAsync(10 * MINUTE)
+    expect(leak(accessory)).toBe(WET)
+
+    await jest.advanceTimersByTimeAsync(4 * MINUTE)
+    expect(leak(accessory)).toBe(NO_RESPONSE)
+  })
+
+  it('does not leave the other detectors unread when some fail on every request', async () => {
+    const devices = ['dev-1', 'dev-2', 'dev-3', 'dev-4', 'dev-5'].map(deviceID => healthy({ deviceID }))
+    const failing = new Set(['dev-1', 'dev-2'])
+    const breaker = new CircuitBreaker()
+    let isDown = false
+    listOf(...devices)
+    mockGetDetector.mockImplementation((deviceID: string) => breaker.execute(async () => {
+      if (isDown) {
+        throw new NetworkError('down')
+      }
+      if (failing.has(deviceID)) {
+        throw new ApiResponseError(404, 'not found')
+      }
+      return healthy({ deviceID, waterPresent: deviceID === 'dev-5' })
+    }, err => err instanceof NetworkError))
+    const { created } = await launch()
+    isDown = true
+    await jest.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(breaker.isOpen).toBe(true)
+
+    // One poll for each detector that still fails, one that closes the breaker, and one that reads the rest.
+    isDown = false
+    await jest.advanceTimersByTimeAsync(8 * MINUTE)
+    expect(created.map(leak)).toEqual([NO_RESPONSE, NO_RESPONSE, DRY, DRY, WET])
+
+    // One that recovers is read in the next poll.
+    failing.delete('dev-2')
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(created.map(leak)).toEqual([NO_RESPONSE, DRY, DRY, DRY, WET])
+  })
+
   it('does not keep an old leak on for good', async () => {
     mockGetDetector.mockResolvedValue(healthy({ waterPresent: true }))
     const { accessory } = await launch()
@@ -541,6 +619,46 @@ describe('a leak page', () => {
     answerWith(healthy({ waterPresent: true }), quiet)
     await jest.advanceTimersByTimeAsync(2 * MINUTE)
     expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+  })
+
+  it('clears, and opens for the next leak, while a detector with a damaged record waits for removal', async () => {
+    answerWith(healthy({ waterPresent: true }))
+    await launch({ alsoCached: restored({ device: {}, locationId: 1 }, 'dev-2'), config: paged })
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+
+    answerWith(healthy())
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(false)
+
+    answerWith(healthy({ waterPresent: true }))
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+  })
+
+  it.each([
+    ['is offline', [unreachable({ deviceID: 'dev-2' })]],
+    ['left the account', []],
+  ])('from before a restart stays open when its leak ends, while a detector with a damaged record %s', async (_label, others) => {
+    mockPages.set(SIGNAL_LEAK, true)
+    answerWith(healthy({ waterPresent: true }), ...others)
+    await launch({
+      cached: restored({ device: healthy({ waterPresent: true }), locationId: 1, leak: true }),
+      alsoCached: restored({ device: {}, locationId: 1 }, 'dev-2'),
+      config: paged,
+    })
+    await jest.advanceTimersByTimeAsync(12 * MINUTE)
+
+    // The other one may have been wet since before the restart.
+    answerWith(healthy(), ...others)
+    await jest.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+
+    // A leak that begins after that ends the page, or the one after it would not page.
+    answerWith(healthy({ waterPresent: true }), ...others)
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    answerWith(healthy(), ...others)
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(false)
   })
 
   it.each([
@@ -747,12 +865,40 @@ describe('an auth-failed page', () => {
     expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(false)
   })
 
-  it('opens at the first poll that no detector answers', async () => {
+  it('clears when the list drops the refused detector later, and the detector is removed a day after that', async () => {
+    const { unregister } = await launch({ config: paged })
+    refuse('dev-2')
+    await jest.advanceTimersByTimeAsync(3 * MINUTE)
+    expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(true)
+
+    listOf(healthy())
+    await jest.advanceTimersByTimeAsync(HOUR + 2 * MINUTE)
+    expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(false)
+
+    await jest.advanceTimersByTimeAsync(25 * HOUR)
+    expect(unregister).toHaveBeenCalledTimes(1)
+  })
+
+  it('stays open, with one more list an hour, while the list still has the refused detector', async () => {
+    await launch({ config: paged })
+    refuse('dev-2')
+    await jest.advanceTimersByTimeAsync(3 * MINUTE)
+    for (let minute = 0; minute < 5 * 60; minute++) {
+      expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(true)
+      await jest.advanceTimersByTimeAsync(MINUTE)
+    }
+    // They are a little more than an hour apart, so the fifth one is not due yet.
+    expect(mockGetLocations).toHaveBeenCalledTimes(2 + 4)
+  })
+
+  it('opens at the first poll that no detector answers, and does not ask for the list again', async () => {
     await launch({ config: paged })
     refuse('dev-1', 'dev-2')
     await jest.advanceTimersByTimeAsync(2 * MINUTE)
-
     expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(true)
+
+    await jest.advanceTimersByTimeAsync(5 * HOUR)
+    expect(mockGetLocations).toHaveBeenCalledTimes(1)
   })
 })
 

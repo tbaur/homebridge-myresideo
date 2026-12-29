@@ -70,6 +70,7 @@ class ResideoPlatform {
     Characteristic;
     accessories = [];
     config;
+    /** In the order in which a poll asks for them. */
     handlers = new Map();
     locationByDevice = new Map();
     /** Device IDs whose one-line boot state summary has already been logged, so a
@@ -90,6 +91,8 @@ class ResideoPlatform {
      * knows whether a detector was missing in between.
      */
     countedListAt;
+    /** When a list was last asked for, by the same clock. */
+    listAskedAt = 0;
     tokenManager;
     tokenStore;
     client;
@@ -265,7 +268,7 @@ class ResideoPlatform {
         const { readAt } = accessory.context;
         const ageMs = typeof readAt === 'number' ? Date.now() - readAt : -1;
         if (ageMs >= 0 && ageMs < this.readingLimitMs) {
-            this.deviceHold.seed(accessory.context.device);
+            this.deviceHold.seed(accessory.context.device, ageMs);
         }
     }
     /** Hand the saved state of an accessory to the PagerDuty signals. */
@@ -298,6 +301,7 @@ class ResideoPlatform {
         // Only the time between two lists in a row that both count is time spent missing.
         const previousListAt = this.countedListAt;
         this.countedListAt = undefined;
+        this.listAskedAt = performance.now();
         try {
             const locations = await this.client.getLocations();
             // The await above can span a shutdown; if so, stop before wiring anything
@@ -839,6 +843,12 @@ class ResideoPlatform {
                     ok++;
                 }
                 catch (err) {
+                    if (!(err instanceof errors_1.CircuitBreakerError) && this.handlers.get(deviceID) === handler) {
+                        // Only the first request of a poll can close an open breaker. One that
+                        // failed goes last, or it could keep every other detector from being asked.
+                        this.handlers.delete(deviceID);
+                        this.handlers.set(deviceID, handler);
+                    }
                     if (this.pendingRemovals.has(deviceID)) {
                         // The list left it out, so a refusal is about this detector. It says
                         // nothing about the sign-in or about how well Resideo is working.
@@ -869,6 +879,8 @@ class ResideoPlatform {
      * have left the account since the last list. That list is then read again
      * before anything pages. A detector that it still has and that is refused
      * again pages. One that it leaves out is missing, and its refusals do not count.
+     * While such a page is open, the list is read once an hour, because the
+     * detector may leave the account later.
      */
     judgeRefusals(refusals, isSignInAccepted) {
         let auth;
@@ -883,7 +895,8 @@ class ResideoPlatform {
                 this.handleError('poll', err);
             }
         }
-        if (needsList) {
+        const isListOld = performance.now() - this.listAskedAt >= settings_1.REFUSED_LIST_INTERVAL_MS;
+        if (needsList || (auth && isSignInAccepted && isListOld)) {
             this.discoveryAttempt = 0;
             this.scheduleDiscoveryRetry();
         }
@@ -937,13 +950,15 @@ class ResideoPlatform {
     /**
      * Accessories that decide whether a page can clear.
      *
-     * One that waits for removal and was last known dry is left out: no open leak
-     * page is its own, and it may never be read again. Any other one stays, so a
-     * leak that nobody has seen end keeps its page until the accessory is removed.
+     * One that waits for removal may never be read again, so it counts only while
+     * an open leak page can be its own: when it was last known wet, or when its leak
+     * state is not known and no leak began in this run. A leak that nobody has seen
+     * end then keeps its page until the accessory is removed.
      */
     publishedDetectorIds() {
         return this.accessories
-            .filter(accessory => savedLeakState(accessory) !== false || !this.pendingRemovals.has(this.accessoryKey(accessory)))
+            .filter(accessory => !this.pendingRemovals.has(this.accessoryKey(accessory))
+            || (savedLeakState(accessory) ?? this.signals?.hasLeakBegun === false))
             .map(accessory => this.accessoryKey(accessory));
     }
     handleError(context, err) {

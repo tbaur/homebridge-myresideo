@@ -16,6 +16,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     readonly Characteristic: typeof CharacteristicClass;
     readonly accessories: PlatformAccessory[];
     private readonly config;
+    /** In the order in which a poll asks for them. */
     private readonly handlers;
     private readonly locationByDevice;
     /** Device IDs whose one-line boot state summary has already been logged, so a
@@ -36,6 +37,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      * knows whether a detector was missing in between.
      */
     private countedListAt?;
+    /** When a list was last asked for, by the same clock. */
+    private listAskedAt;
     private tokenManager?;
     private tokenStore?;
     private client?;
@@ -191,6 +194,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      * have left the account since the last list. That list is then read again
      * before anything pages. A detector that it still has and that is refused
      * again pages. One that it leaves out is missing, and its refusals do not count.
+     * While such a page is open, the list is read once an hour, because the
+     * detector may leave the account later.
      */
     private judgeRefusals;
     /**
@@ -207,9 +212,10 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     /**
      * Accessories that decide whether a page can clear.
      *
-     * One that waits for removal and was last known dry is left out: no open leak
-     * page is its own, and it may never be read again. Any other one stays, so a
-     * leak that nobody has seen end keeps its page until the accessory is removed.
+     * One that waits for removal may never be read again, so it counts only while
+     * an open leak page can be its own: when it was last known wet, or when its leak
+     * state is not known and no leak began in this run. A leak that nobody has seen
+     * end then keeps its page until the accessory is removed.
      */
     private publishedDetectorIds;
     private handleError;

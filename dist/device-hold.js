@@ -49,14 +49,15 @@ class DeviceHold {
     }
     /**
      * Remember a reachable record from before this process started, such as the
-     * one on a cached accessory, so a placeholder at boot can be held. Ignored
-     * once a live record exists or when the record is not reachable.
+     * one on a cached accessory, so a placeholder at boot can be held. `ageMs` is
+     * how old it is, because a restart must not make it new. Ignored once a live
+     * record exists or when the record is not reachable.
      */
-    seed(device) {
+    seed(device, ageMs) {
         if (!device || !(0, mappers_1.isDeviceActive)(device) || this.#entries.has(device.deviceID)) {
             return;
         }
-        this.#entries.set(device.deviceID, { trusted: device, trustedAt: this.#now() });
+        this.#entries.set(device.deviceID, { trusted: device, trustedAt: this.#now() - ageMs });
     }
     /** Filter one fresh body. Call for every body, from polls and from discovery. */
     apply(raw) {
@@ -75,10 +76,10 @@ class DeviceHold {
                 entry.trusted = undefined;
             }
         }
-        if (entry.trusted && raw.waterPresent === true) {
-            entry.trusted = { ...entry.trusted, waterPresent: true };
-        }
         const reported = withoutPlaceholderBattery(raw);
+        if (raw.waterPresent === true) {
+            entry.trusted = entry.trusted ? { ...entry.trusted, waterPresent: true } : reported;
+        }
         if (now - entry.unreachableSince >= this.#holdMs) {
             return { device: reported, isOfflineHeld: false };
         }

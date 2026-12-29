@@ -127,20 +127,20 @@ describe('DeviceHold', () => {
 
   it('holds against a seeded cached record at boot', () => {
     const cached = healthy()
-    hold.seed(cached)
+    hold.seed(cached, 0)
 
     expect(hold.apply(placeholder())).toEqual({ device: cached, isOfflineHeld: true })
   })
 
   it('does not seed from an unreachable or missing record, or over a live one', () => {
-    hold.seed(undefined)
-    hold.seed(placeholder())
+    hold.seed(undefined, 0)
+    hold.seed(placeholder(), 0)
     expect(hold.apply(placeholder()).device.isAlive).toBe(false)
 
     const live = healthy({ batteryRemaining: 55 })
     const fresh = new DeviceHold(HOLD_MS, TRUST_MS, () => now)
     fresh.apply(live)
-    fresh.seed(healthy({ batteryRemaining: 99 }))
+    fresh.seed(healthy({ batteryRemaining: 99 }), 0)
     expect(fresh.apply(placeholder()).device).toEqual(live)
   })
 
@@ -161,6 +161,28 @@ describe('DeviceHold', () => {
     const result = hold.apply(placeholder())
     expect(result.isOfflineHeld).toBe(true)
     expect(result.device.isAlive).toBe(false)
+  })
+
+  it('counts the age that a seeded record had before the restart', () => {
+    hold.seed(healthy(), TRUST_MS - 60_000)
+    now += 59_000
+    expect(hold.apply(placeholder()).device.isAlive).toBe(true)
+
+    const later = new DeviceHold(HOLD_MS, TRUST_MS, () => now)
+    later.seed(healthy(), TRUST_MS - 60_000)
+    now += 60_000
+    expect(later.apply(placeholder()).device.isAlive).toBe(false)
+  })
+
+  it('keeps a leak that an unreachable record reports after a long gap, for the length of the hold', () => {
+    hold.apply(healthy())
+    now += TRUST_MS
+    hold.apply({ ...placeholder(), waterPresent: true })
+
+    now += HOLD_MS - 1
+    expect(hold.apply(placeholder())).toMatchObject({ isOfflineHeld: true, device: { waterPresent: true, isAlive: false } })
+    now += 1
+    expect(hold.apply(placeholder())).toMatchObject({ isOfflineHeld: false, device: { waterPresent: false } })
   })
 
   it('reports offline on the first unreachable record when the hold is zero', () => {

@@ -246,8 +246,11 @@ class LeakSensorAccessory {
             this.publish(state, alarmActive);
         }
         this.logCheckIn(device, latencyMs);
-        this.logActiveAlarms(device, alarmActive);
-        this.logObservedState(state);
+        if (source !== 'held' || state.online) {
+            // An unreachable record leaves the alarms out. During the hold, that does not mean that they cleared.
+            this.logActiveAlarms(device, alarmActive);
+        }
+        this.logObservedState(state, source);
         this.baselineEstablished = true;
     }
     /**
@@ -413,13 +416,15 @@ class LeakSensorAccessory {
      * platform logs a one-line boot state summary per device at startup, so
      * transitions are only reported here on later polls.
      */
-    logObservedState(state) {
+    logObservedState(state, source) {
         const prev = this.prev;
         const name = this.displayName;
         const { log } = this.platform;
         // A record that proves neither wet nor dry changes nothing, so it must not
         // log a leak as cleared.
         const leak = state.leak ?? prev?.leak;
+        // During the hold, an unreachable report is not believed yet.
+        const online = source === 'held' && prev ? prev.online : state.online;
         // Only after a baseline exists; the discovery-time observation is silent.
         if (this.baselineEstablished && prev !== undefined) {
             if (leak && !prev.leak) {
@@ -428,10 +433,10 @@ class LeakSensorAccessory {
             else if (!leak && prev.leak) {
                 log.info(`${name}: leak cleared`);
             }
-            if (!state.online && prev.online) {
+            if (!online && prev.online) {
                 log.info(`${name}: went offline`);
             }
-            else if (state.online && !prev.online) {
+            else if (online && !prev.online) {
                 log.info(`${name}: back online`);
             }
             if (state.lowBattery !== undefined) {
@@ -451,7 +456,7 @@ class LeakSensorAccessory {
                 }
             }
             if (leak !== prev.leak
-                || state.online !== prev.online
+                || online !== prev.online
                 || state.lowBattery !== prev.lowBattery
                 || state.freezing !== prev.freezing) {
                 this.platform.recordStateChange();
@@ -459,7 +464,7 @@ class LeakSensorAccessory {
         }
         this.prev = {
             leak,
-            online: state.online,
+            online,
             lowBattery: state.lowBattery,
             freezing: state.freezing,
         };

@@ -41,10 +41,11 @@ export declare class DeviceHold {
     constructor(holdMs: number, trustMs: number, now?: () => number);
     /**
      * Remember a reachable record from before this process started, such as the
-     * one on a cached accessory, so a placeholder at boot can be held. Ignored
-     * once a live record exists or when the record is not reachable.
+     * one on a cached accessory, so a placeholder at boot can be held. `ageMs` is
+     * how old it is, because a restart must not make it new. Ignored once a live
+     * record exists or when the record is not reachable.
      */
-    seed(device: WaterLeakDetector | undefined): void;
+    seed(device: WaterLeakDetector | undefined, ageMs: number): void;
     /** Filter one fresh body. Call for every body, from polls and from discovery. */
     apply(raw: WaterLeakDetector): HeldDevice;
     /** Forget a detector that left HomeKit. */

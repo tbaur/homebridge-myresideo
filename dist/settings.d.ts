@@ -86,6 +86,12 @@ export declare const STALE_REMOVAL_CONFIRMATIONS = 3;
  */
 export declare const STALE_REMOVAL_MIN_MS: number;
 /**
+ * How often the device list is read again while Resideo refuses a detector that
+ * the list still has and answers for another one. The refused one may leave the
+ * account later, and only the list shows that.
+ */
+export declare const REFUSED_LIST_INTERVAL_MS: number;
+/**
  * After this many empty-discovery attempts, per-attempt notices move to debug.
  * A single info line is logged at that transition so quiet does not look like
  * the plugin gave up; the next info line is when detectors return.
