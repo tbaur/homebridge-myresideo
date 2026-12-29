@@ -17,6 +17,7 @@ Monitor your **Resideo / Honeywell Home WiFi Water Leak & Freeze Detectors** in 
 - **Temperature and humidity** as standard HomeKit sensors (each can be hidden). A missing reading is a fault, not a stale value
 - **Battery** level and low-battery status
 - **Offline and alarm faults** on the Leak Sensor (for example high humidity)
+- **No Response when the state is not known**, so "no leak" is never an old value or a guess. See [When the state is not known](docs/README-DETAILED.md#when-the-state-is-not-known)
 - **Optional freeze contact sensor** when temperature drops to or below a threshold
 
 ### Reliability

@@ -20,6 +20,7 @@ jest.mock('../../src/api', () => ({
 
 jest.mock('../../src/devices/leak-sensor', () => ({
   LeakSensorAccessory: jest.fn(),
+  refuseReadings: jest.fn(),
 }))
 
 jest.mock('node:fs', () => ({
@@ -29,6 +30,7 @@ jest.mock('node:fs', () => ({
     open: jest.fn(),
   },
   readFileSync: mockReadFileSync,
+  readdirSync: jest.fn(() => []),
 }))
 
 jest.mock('../../src/resideo-signals', () => {
@@ -297,7 +299,10 @@ describe('PagerDuty signal wiring', () => {
 
     const { api, handlers } = makeApi()
     const platform = new ResideoPlatform(makeLog(), validConfig(true), api as unknown as API)
-    platform.configureAccessory(cachedAccessory(cached))
+    const accessory = cachedAccessory(cached)
+    // Only a state read just before the restart is held against.
+    accessory.context.readAt = Date.now()
+    platform.configureAccessory(accessory)
     handlers.didFinishLaunching()
     await new Promise<void>(resolve => setImmediate(resolve))
 
@@ -447,10 +452,10 @@ describe('PagerDuty signal wiring', () => {
     expect(firstSettle).toEqual(expect.arrayContaining(['dev-1', 'old-dev']))
     expect(signals.release).not.toHaveBeenCalled()
 
-    await jest.advanceTimersByTimeAsync(15_000)
+    await jest.advanceTimersByTimeAsync(23 * 60 * 60_000)
     expect(signals.release).not.toHaveBeenCalled()
 
-    await jest.advanceTimersByTimeAsync(15_000)
+    await jest.advanceTimersByTimeAsync(2 * 60 * 60_000)
     expect(signals.release).toHaveBeenCalledWith('old-dev', expect.not.arrayContaining(['old-dev']))
     const releasedIds = signals.release.mock.calls[0]?.[1] as string[]
     expect(releasedIds).toEqual(expect.arrayContaining(['dev-1']))
@@ -461,8 +466,9 @@ describe('PagerDuty signal wiring', () => {
   })
 
   it('does not recompute signals when a corrupt cached accessory is dropped', async () => {
-    mockGetLocations.mockResolvedValue([])
-    mockGetDetector.mockRejectedValue(new NetworkError('down'))
+    jest.useFakeTimers()
+    mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
+    mockGetDetector.mockResolvedValue(leakDevice)
 
     const { api, handlers } = makeApi()
     const platform = new ResideoPlatform(makeLog(), validConfig(true), api as unknown as API)
@@ -474,13 +480,13 @@ describe('PagerDuty signal wiring', () => {
       context: { device: {} },
     } as unknown as PlatformAccessory)
     handlers.didFinishLaunching()
-    await new Promise<void>(resolve => setImmediate(resolve))
+    await jest.advanceTimersByTimeAsync(25 * 60 * 60_000)
 
     expect(api.unregisterPlatformAccessories).toHaveBeenCalled()
     expect(signals.release).not.toHaveBeenCalled()
-    expect(signals.observe).not.toHaveBeenCalled()
 
     handlers.shutdown()
+    jest.useRealTimers()
   })
 
   it('does not settle or clear auth from a locations list that arrives during a poll', async () => {

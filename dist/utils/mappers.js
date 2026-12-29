@@ -10,6 +10,7 @@
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.isLeakDetected = isLeakDetected;
+exports.knownLeakState = knownLeakState;
 exports.isLowBattery = isLowBattery;
 exports.resolveFreezeThreshold = resolveFreezeThreshold;
 exports.isFreezing = isFreezing;
@@ -24,6 +25,19 @@ const settings_1 = require("../settings");
 /** True when liquid water is currently detected. */
 function isLeakDetected(device) {
     return device.waterPresent === true;
+}
+/**
+ * The leak state that a record proves, or `undefined` when it proves none.
+ *
+ * A record that says wet is always believed. Dry is believed only from a
+ * detector that Resideo can reach: a record for an unreachable one says dry
+ * whether or not the detector is wet.
+ */
+function knownLeakState(device) {
+    if (isLeakDetected(device)) {
+        return true;
+    }
+    return device.waterPresent === false && isDeviceActive(device) ? false : undefined;
 }
 /** True when battery percentage is at or below the low-battery threshold. */
 function isLowBattery(batteryRemaining, threshold = settings_1.LOW_BATTERY_THRESHOLD) {
@@ -113,14 +127,31 @@ function activeAlarmTypes(device) {
     return types;
 }
 /**
+ * True when the last check-in is too old for the record to describe the
+ * detector now. A missing or unreadable timestamp says nothing, so it is not old.
+ */
+function isCheckInOverdue(lastCheckin, now) {
+    if (typeof lastCheckin !== 'string') {
+        return false;
+    }
+    // Without a zone, `Date.parse` would use this host's own. Read it as UTC so
+    // the answer does not depend on where Homebridge runs.
+    const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(lastCheckin);
+    const checkedInAt = Date.parse(hasZone ? lastCheckin : `${lastCheckin}Z`);
+    return Number.isFinite(checkedInAt) && now - checkedInAt >= settings_1.MAX_CHECK_IN_AGE_MS;
+}
+/**
  * True when the device should be reported as active in HomeKit. Treats an
  * explicit offline/not-alive/not-checked-in signal as inactive; missing fields
  * are optimistically treated as active (the API omits them for healthy devices).
+ * A check-in more than {@link MAX_CHECK_IN_AGE_MS} old is inactive whatever the
+ * flags say, because its readings no longer describe the room.
  */
 function isDeviceActive(device) {
     return device.isAlive !== false
         && device.isDeviceOffline !== true
-        && device.hasDeviceCheckedIn !== false;
+        && device.hasDeviceCheckedIn !== false
+        && !isCheckInOverdue(device.lastCheckin, Date.now());
 }
 /**
  * Build a one-line, human-readable summary of a detector's state for the startup
@@ -144,7 +175,8 @@ function describeDeviceState(device, options, defaultFreezeThreshold, report = {
     if (report.includeReachability ?? true) {
         parts.push(isDeviceActive(device) ? 'online' : 'OFFLINE');
     }
-    parts.push(isLeakDetected(device) ? 'LEAK DETECTED' : 'dry');
+    const leak = knownLeakState(device);
+    parts.push(leak === undefined ? 'leak n/a' : leak ? 'LEAK DETECTED' : 'dry');
     const temperature = device.currentSensorReadings?.temperature;
     if (typeof temperature === 'number' && Number.isFinite(temperature)) {
         const threshold = resolveFreezeThreshold(device, options.freezeThresholdCelsius ?? defaultFreezeThreshold);

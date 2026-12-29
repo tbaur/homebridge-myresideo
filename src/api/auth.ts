@@ -444,10 +444,12 @@ function mapTokenError(
       retryAfterMs: parseRetryAfterMs(retryAfterHeader),
     })
   }
-  if (status >= 500) {
+  if (status !== 400) {
+    // A 5xx, or a 403, 404 or 408 from whatever answers in front of the token
+    // service, says nothing about the refresh token, so it is worth retrying.
     return new NetworkError(`Token endpoint returned status ${status}`)
   }
-  // Any other 4xx: treat as a re-link condition rather than guessing.
+  // Any other 400: treat as a re-link condition rather than guessing.
   return new RefreshTokenInvalidError(
     `Token refresh was rejected (HTTP ${status}); re-link your account in the plugin settings.`,
   )

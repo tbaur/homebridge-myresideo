@@ -13,11 +13,11 @@ import type { LeakDetectorOptions, WaterLeakDetector } from '../../src/types'
 import type { PlatformAccessory } from 'homebridge'
 
 interface CharRef {
-  id: string
+  UUID: string
   [key: string]: unknown
 }
 
-const mkChar = (id: string, extra: Record<string, unknown> = {}): CharRef => ({ id, ...extra })
+const mkChar = (UUID: string, extra: Record<string, unknown> = {}): CharRef => ({ UUID, ...extra })
 
 // The ranges HAP declares for these characteristics. An update outside them is
 // rejected with "characteristic was supplied illegal value" and the old value kept.
@@ -53,6 +53,7 @@ const Service = {
 interface MockService {
   type: string
   updates: Array<{ char: CharRef, value: unknown }>
+  characteristics: CharRef[]
   setCharacteristic: jest.Mock
   updateCharacteristic: jest.Mock
   getCharacteristic: jest.Mock
@@ -63,11 +64,13 @@ function makeService(type: string): MockService {
   const svc: MockService = {
     type,
     updates,
+    characteristics: [],
     setCharacteristic: jest.fn(),
     updateCharacteristic: jest.fn(),
     // Real HAP resolves the characteristic instance that carries `props`; the mock
-    // characteristics carry their own, so returning them stands in for that.
-    getCharacteristic: jest.fn((char: CharRef) => char),
+    // characteristics carry their own, so a copy of them stands in for that. What
+    // the get handlers answer is covered in platform-readings.test.ts.
+    getCharacteristic: jest.fn((char: CharRef) => ({ ...char, onGet: jest.fn() })),
   }
   svc.setCharacteristic.mockImplementation(() => svc)
   svc.updateCharacteristic.mockImplementation((char: CharRef, value: unknown) => {
@@ -123,7 +126,9 @@ function build(device: WaterLeakDetector, options: LeakDetectorOptions = { devic
   const accessory = makeAccessory(device)
   const log = makeLog()
   const recordStateChange = jest.fn()
-  const platform = { Service, Characteristic, log, recordStateChange } as unknown as ResideoPlatform
+  const platform = {
+    Service, Characteristic, log, recordStateChange, readingLimitMs: 600_000,
+  } as unknown as ResideoPlatform
   const handler = new LeakSensorAccessory(
     platform,
     accessory as unknown as PlatformAccessory,
@@ -228,14 +233,15 @@ describe('LeakSensorAccessory', () => {
     expect(latestValue(leak, Characteristic.StatusFault)).toBe(Characteristic.StatusFault.NO_FAULT)
   })
 
-  it('faults the temperature service when offline even though a (stale) reading exists', () => {
+  it('faults the temperature service when offline and does not push the (stale) reading', () => {
     const device = baseDevice({
       isDeviceOffline: true,
       currentSensorReadings: { time: 't', temperature: 18, humidity: 60 },
     })
     const { accessory } = build(device)
     const temp = accessory.services.get(Service.TemperatureSensor)
-    expect(latestValue(temp, Characteristic.CurrentTemperature)).toBe(18) // last-known value still shown
+    // An unreachable detector's temperature says nothing about the room now.
+    expect(latestValue(temp, Characteristic.CurrentTemperature)).toBeUndefined()
     expect(latestValue(temp, Characteristic.StatusFault)).toBe(Characteristic.StatusFault.GENERAL_FAULT)
   })
 
@@ -337,8 +343,8 @@ describe('LeakSensorAccessory', () => {
     const { accessory } = build(device, { deviceID: 'dev-1', enableFreezeSensor: true }, 4)
     const contact = accessory.services.get(Service.ContactSensor)
 
-    expect(latestValue(contact, Characteristic.ContactSensorState))
-      .toBe(Characteristic.ContactSensorState.CONTACT_DETECTED)
+    // Nor does it assert that there is no freeze, which this reading cannot show.
+    expect(latestValue(contact, Characteristic.ContactSensorState)).toBeUndefined()
     expect(latestValue(contact, Characteristic.StatusFault))
       .toBe(Characteristic.StatusFault.GENERAL_FAULT)
   })
@@ -506,6 +512,12 @@ describe('LeakSensorAccessory state-transition logging', () => {
 })
 
 describe('LeakSensorAccessory check-in reporting', () => {
+  // A check-in from days ago makes the detector inactive, so the clock has to
+  // stand where these timestamps are.
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T20:00:00Z'))
+  })
+
   const at = (lastCheckin: string): WaterLeakDetector => baseDevice({
     batteryRemaining: 90,
     currentSensorReadings: { time: lastCheckin, temperature: 20.5, humidity: 50 },

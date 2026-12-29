@@ -7,7 +7,7 @@
  * @fileoverview Homebridge dynamic platform for Resideo / Honeywell Home
  * WiFi Water Leak & Freeze Detectors.
  */
-import type { API, Characteristic as CharacteristicClass, DynamicPlatformPlugin, Logging, PlatformAccessory, Service as ServiceClass } from 'homebridge';
+import type { API, Characteristic as CharacteristicClass, DynamicPlatformPlugin, HapStatusError, Logging, PlatformAccessory, Service as ServiceClass } from 'homebridge';
 import type { ResideoPlatformConfig } from './types';
 export default class ResideoPlatform implements DynamicPlatformPlugin {
     readonly log: Logging;
@@ -22,10 +22,12 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      *  discovery retry that re-registers the same detectors does not re-log it. */
     private readonly bootSummaryLogged;
     /**
-     * Consecutive non-empty discoveries that omitted each device ID. Cleared when
-     * the device reappears; removal requires {@link STALE_REMOVAL_CONFIRMATIONS}.
+     * Consecutive non-empty discoveries that omitted each cached accessory, and
+     * when the first one did, by the monotonic clock. Keyed by {@link removalKey}
+     * and cleared when the detector reappears. Removal requires
+     * {@link STALE_REMOVAL_CONFIRMATIONS} over at least {@link STALE_REMOVAL_MIN_MS}.
      */
-    private readonly pendingRemovalCounts;
+    private readonly pendingRemovals;
     private tokenManager?;
     private tokenStore?;
     private client?;
@@ -71,6 +73,19 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      * this is a no-op only when the platform was disabled by invalid config.
      */
     recordStateChange(): void;
+    /** The error that makes the Home app show No Response for a value that is not known. */
+    noResponse(): HapStatusError;
+    /**
+     * How long HomeKit keeps a reading that Resideo has stopped confirming.
+     *
+     * This is the age of the last answer, not of the detector's last check-in. A
+     * detector that reports once a day has a reading that is hours old and still
+     * current, but a leak that starts while Resideo cannot be asked would not show.
+     * An unreachable cloud gets the same patience as an unreachable detector, the
+     * offline hold. It is never less than two polls with all their retries, so one
+     * missed poll cannot make a tile flicker.
+     */
+    get readingLimitMs(): number;
     /** Restore an accessory from the Homebridge cache. */
     configureAccessory(accessory: PlatformAccessory): void;
     private get offlineHoldMs();
@@ -78,15 +93,16 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     private discoverDevices;
     /**
      * Errors that retrying discovery cannot resolve, so we stop instead of
-     * looping the capped backoff forever and spamming the log. This covers bad
-     * credentials/re-link conditions ({@link AuthenticationError} and its
-     * {@link RefreshTokenInvalidError} subclass, {@link ConfigurationError}), a
-     * permissions problem ({@link ForbiddenError}), and any non-retryable HTTP
-     * response such as a 404 ({@link ApiResponseError} with `isRetryable === false`).
-     * Transient 5xx/network/timeout errors remain retryable. A one-off
-     * {@link ApiParseError} (e.g. HTML/WAF body) is also retried — permanent
-     * schema breaks will keep failing until the cloud recovers or the user
-     * intervenes, but will not leave the plugin inert after a single blip.
+     * looping the capped backoff forever and spamming the log. Only the token
+     * endpoint can say this: the refresh token is spent
+     * ({@link RefreshTokenInvalidError}), or the API key and secret are wrong
+     * ({@link ConfigurationError}). The user has to change the config and restart
+     * Homebridge for either.
+     *
+     * Every other answer can pass, so it is retried. A 401 for a token that
+     * Resideo has just issued, a 403, a 404 and an unparseable body are also what
+     * a gateway sends during an incident. Stopping on one would leave every
+     * detector dead until somebody restarted Homebridge.
      */
     private isFatal;
     /**
@@ -105,12 +121,18 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     /** Device IDs present on currently cached accessories. */
     private cachedDetectorIds;
     /**
+     * Cached accessories that a list of these detectors does not account for. One
+     * with no saved deviceID counts as missing: a list that includes its detector
+     * repairs it, because {@link registerDevice} finds it by UUID.
+     */
+    private missingAccessories;
+    /** What identifies an accessory while it waits for removal. */
+    private removalKey;
+    /**
      * Re-wire handlers from Homebridge cache when discovery returns empty but
      * accessories still carry a device + locationId from a prior successful pass.
      */
     private restoreHandlersFromCache;
-    /** Drop corrupt cache entries that have no deviceID; leave real detectors alone. */
-    private pruneCorruptAccessories;
     /**
      * Stale removal is allowed only when the platform looks stable: circuit breaker
      * closed, not in empty-discovery retry, and diagnostics health is not degraded
@@ -119,8 +141,9 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     private canSafelyRemoveStaleDetectors;
     /**
      * Track detectors missing from a non-empty discovery and only unregister after
-     * {@link STALE_REMOVAL_CONFIRMATIONS} consecutive omissions. A single partial
-     * cloud list must not wipe accessories. Caller must ensure
+     * {@link STALE_REMOVAL_CONFIRMATIONS} consecutive omissions that span at least
+     * {@link STALE_REMOVAL_MIN_MS}. A partial cloud list must not wipe accessories,
+     * even when Resideo repeats it for hours. Caller must ensure
      * {@link canSafelyRemoveStaleDetectors} is true.
      */
     private reconcileMissingDetectors;

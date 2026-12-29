@@ -8,6 +8,7 @@
  */
 
 const mockReadFileSync = jest.fn()
+const mockReaddirSync = jest.fn()
 const mockRename = jest.fn()
 const mockRm = jest.fn()
 const mockOpen = jest.fn()
@@ -22,7 +23,10 @@ jest.mock('node:fs', () => ({
     open: mockOpen,
   },
   readFileSync: mockReadFileSync,
+  readdirSync: mockReaddirSync,
 }))
+
+import { basename } from 'node:path'
 
 import {
   TOKEN_FILE_MODE,
@@ -82,6 +86,7 @@ beforeEach(() => {
   mockReadFileSync.mockReset().mockImplementation(() => {
     throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
   })
+  mockReaddirSync.mockReset().mockReturnValue([])
   mockRename.mockReset().mockResolvedValue(undefined)
   mockRm.mockReset().mockResolvedValue(undefined)
   mockHandleWriteFile.mockReset().mockResolvedValue(undefined)
@@ -175,6 +180,47 @@ describe('TokenStore.load', () => {
     expect(store.load()).toBeUndefined()
     expect(mockReadFileSync).not.toHaveBeenCalled()
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('storage directory'))
+  })
+})
+
+describe('TokenStore.load after the platform is renamed', () => {
+  // The file name holds the platform name. Refresh tokens work once, so falling
+  // back to the one in config.json would lock the user out until they link again.
+  const pathFor = (name: string, key = 'key'): string => resolveTokenStorePath(STORAGE_DIR, name, key)
+
+  function putFiles(files: Record<string, string>): void {
+    mockReaddirSync.mockReturnValue([...Object.keys(files).map(path => basename(path)), 'config.json'])
+    mockReadFileSync.mockImplementation((path: string) => {
+      const contents = files[path]
+      if (contents === undefined) {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      }
+      return contents
+    })
+  }
+
+  it('finds the tokens saved under the old name', () => {
+    putFiles({ [pathFor('Old Name')]: validRecord() })
+
+    expect(makeStore({ instanceName: 'New Name' }).store.load()?.refreshToken).toBe('rotated')
+  })
+
+  it('takes the newest tokens when the platform is renamed back', () => {
+    putFiles({
+      [pathFor('First')]: validRecord({ refreshToken: 'used-up', updatedAt: 1 }),
+      [pathFor('Second')]: validRecord({ refreshToken: 'live', updatedAt: 2 }),
+    })
+
+    expect(makeStore({ instanceName: 'First' }).store.load()?.refreshToken).toBe('live')
+  })
+
+  it('ignores the tokens of another account link or another API key', () => {
+    putFiles({
+      [pathFor('Other Link')]: validRecord({ sourceRefreshToken: 'other-link' }),
+      [pathFor('Other Key', 'other-key')]: validRecord(),
+    })
+
+    expect(makeStore({ instanceName: 'New Name' }).store.load()).toBeUndefined()
   })
 })
 

@@ -11,6 +11,7 @@ const mockGetLocations = jest.fn()
 const mockGetDetector = jest.fn()
 const mockUpdateStatus = jest.fn()
 const mockReadFileSync = jest.fn()
+const mockReaddirSync = jest.fn()
 const mockRename = jest.fn()
 const mockRm = jest.fn()
 const mockOpen = jest.fn()
@@ -27,6 +28,7 @@ jest.mock('../../src/api', () => ({
 
 jest.mock('../../src/devices/leak-sensor', () => ({
   LeakSensorAccessory: jest.fn(),
+  refuseReadings: jest.fn(),
 }))
 
 jest.mock('node:fs', () => ({
@@ -36,6 +38,7 @@ jest.mock('node:fs', () => ({
     open: mockOpen,
   },
   readFileSync: mockReadFileSync,
+  readdirSync: mockReaddirSync,
 }))
 
 import { ResideoApiClient, TokenManager } from '../../src/api'
@@ -159,6 +162,7 @@ beforeEach(() => {
   mockReadFileSync.mockReset().mockImplementation(() => {
     throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
   })
+  mockReaddirSync.mockReset().mockReturnValue([])
   mockRename.mockReset().mockResolvedValue(undefined)
   mockRm.mockReset().mockResolvedValue(undefined)
   mockHandleWriteFile.mockReset().mockResolvedValue(undefined)
@@ -251,6 +255,32 @@ describe('poll cadence clamping', () => {
   })
 })
 
+describe('hand-edited config', () => {
+  it.each([
+    ['a null entry in options.devices', [null, { deviceID: 'dev-1', name: 'Zone One' }], 'Zone One'],
+    ['options.devices as an object', { deviceID: 'dev-1', name: 'Zone One' }, 'Water Leak Detector'],
+  ])('still discovers detectors with %s', async (_label, devices, expectedName) => {
+    mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
+    mockGetDetector.mockResolvedValue(leakDevice)
+
+    const { api, handlers } = makeApi()
+    const config = { ...validConfig(), options: { devices } } as unknown as ResideoPlatformConfig
+    new ResideoPlatform(makeLog(), config, api as unknown as API)
+    handlers.didFinishLaunching()
+    await flush()
+
+    expect(api.platformAccessory).toHaveBeenCalledWith(expectedName, 'uuid-myresideo-dev-1')
+    handlers.shutdown()
+  })
+
+  it('does not throw at startup when the name is not text', () => {
+    const { api } = makeApi()
+    const config = { ...validConfig(), name: 123 } as unknown as ResideoPlatformConfig
+
+    expect(() => new ResideoPlatform(makeLog(), config, api as unknown as API)).not.toThrow()
+  })
+})
+
 describe('discovery and polling', () => {
   it('discovers, registers, and immediately polls detectors', async () => {
     mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
@@ -268,7 +298,7 @@ describe('discovery and polling', () => {
     expect(mockGetDetector).toHaveBeenCalledWith('dev-1', 1)
     // The poll also passes the request latency so the accessory can annotate its
     // per-check-in report.
-    expect(mockUpdateStatus).toHaveBeenCalledWith(leakDevice, expect.any(Number))
+    expect(mockUpdateStatus).toHaveBeenCalledWith(leakDevice, expect.any(Number), 'live')
 
     handlers.shutdown()
   })
@@ -292,7 +322,9 @@ describe('discovery and polling', () => {
     handlers.shutdown()
   })
 
-  it('unregisters a stale detector only after repeated non-empty discoveries omit it', async () => {
+  it('unregisters a stale detector only after non-empty discoveries omit it for a whole day', async () => {
+    // A Resideo incident can return the same partial list for hours. Three lists
+    // in a row arrive within a minute of startup, so they prove nothing alone.
     jest.useFakeTimers()
     jest.spyOn(Math, 'random').mockReturnValue(0.5)
     mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
@@ -313,18 +345,53 @@ describe('discovery and polling', () => {
     handlers.didFinishLaunching()
     await jest.advanceTimersByTimeAsync(0)
     expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
-    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('1/3'))
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('not removing yet'))
 
-    await jest.advanceTimersByTimeAsync(15_000)
+    await jest.advanceTimersByTimeAsync(23 * 60 * 60_000)
+    expect(mockGetLocations.mock.calls.length).toBeGreaterThan(3)
     expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
-    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('2/3'))
+    // It says so once, then waits quietly.
+    const notices = (log.warn as jest.Mock).mock.calls.filter(([line]) => String(line).includes('Old Detector'))
+    expect(notices).toHaveLength(1)
+    const announced = (log.info as jest.Mock).mock.calls.filter(([line]) => String(line).startsWith('Discovered'))
+    expect(announced.length).toBeLessThanOrEqual(3)
 
-    await jest.advanceTimersByTimeAsync(15_000)
+    await jest.advanceTimersByTimeAsync(2 * 60 * 60_000)
     expect(api.unregisterPlatformAccessories).toHaveBeenCalledWith(
       'homebridge-myresideo',
       'MyResideo',
       [stale],
     )
+
+    handlers.shutdown()
+    jest.useRealTimers()
+    jest.restoreAllMocks()
+  })
+
+  it('does not count a clock that is set forward as time spent missing', async () => {
+    // After a power cut, a host with no battery clock starts with the wrong time
+    // and jumps forward when it reaches a time server.
+    jest.useFakeTimers({ now: Date.parse('2026-01-01T00:00:00Z') })
+    jest.spyOn(Math, 'random').mockReturnValue(0.5)
+    mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
+    mockGetDetector.mockResolvedValue(leakDevice)
+
+    const { api, handlers } = makeApi()
+    const platform = new ResideoPlatform(makeLog(), validConfig(), api as unknown as API)
+    platform.configureAccessory({
+      UUID: 'uuid-old',
+      displayName: 'Old Detector',
+      updateDisplayName,
+      context: { device: { deviceID: 'old-dev' }, locationId: 1 },
+    } as unknown as PlatformAccessory)
+
+    handlers.didFinishLaunching()
+    await jest.advanceTimersByTimeAsync(0)
+    jest.setSystemTime(Date.parse('2026-01-05T00:00:00Z'))
+    await jest.advanceTimersByTimeAsync(10 * 60_000)
+
+    expect(mockGetLocations.mock.calls.length).toBeGreaterThan(3)
+    expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
 
     handlers.shutdown()
     jest.useRealTimers()
@@ -357,7 +424,7 @@ describe('discovery and polling', () => {
 
     expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('platform is unstable'))
-    expect(log.warn).not.toHaveBeenCalledWith(expect.stringContaining('1/3'))
+    expect(log.warn).not.toHaveBeenCalledWith(expect.stringContaining('not removing yet'))
 
     await jest.advanceTimersByTimeAsync(15_000)
     expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
@@ -415,7 +482,48 @@ describe('discovery and polling', () => {
     jest.restoreAllMocks()
   })
 
-  it('prunes cached accessories missing a deviceID', async () => {
+  it.each([
+    ['an empty list', () => []],
+    ['a list that may be partial', () => [{ locationID: 1, devices: [leakDevice] }]],
+  ])('keeps a cached accessory with no deviceID after %s', async (_label, locations) => {
+    // Its UUID still matches its detector, so the next list that includes the
+    // detector repairs it. Removing it would cost the user its room and automations.
+    jest.useFakeTimers()
+    mockGetLocations.mockResolvedValue(locations())
+    mockGetDetector.mockResolvedValue(leakDevice)
+
+    const { api, handlers } = makeApi()
+    const platform = new ResideoPlatform(makeLog(), validConfig(), api as unknown as API)
+    platform.configureAccessory({
+      UUID: 'uuid-myresideo-dev-1',
+      displayName: 'Zone One',
+      updateDisplayName,
+      context: { device: { ...leakDevice }, locationId: 1 },
+    } as unknown as PlatformAccessory)
+    platform.configureAccessory({
+      UUID: 'uuid-myresideo-dev-2',
+      displayName: 'Zone Two',
+      updateDisplayName,
+      context: {},
+    } as unknown as PlatformAccessory)
+
+    handlers.didFinishLaunching()
+    await jest.advanceTimersByTimeAsync(5 * 60_000)
+    expect(mockGetLocations.mock.calls.length).toBeGreaterThan(1)
+    expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
+
+    const second: WaterLeakDetector = { ...leakDevice, deviceID: 'dev-2' }
+    mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice, second] }])
+    await jest.advanceTimersByTimeAsync(10 * 60_000)
+    expect(platform.accessories.find(a => a.UUID === 'uuid-myresideo-dev-2')?.context.device).toBe(second)
+    expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
+
+    handlers.shutdown()
+    jest.useRealTimers()
+  })
+
+  it('removes a cached accessory with no deviceID once no detector has claimed it for a day', async () => {
+    jest.useFakeTimers()
     mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
     mockGetDetector.mockResolvedValue(leakDevice)
 
@@ -432,7 +540,7 @@ describe('discovery and polling', () => {
     platform.configureAccessory(corrupt)
 
     handlers.didFinishLaunching()
-    await flush()
+    await jest.advanceTimersByTimeAsync(25 * 60 * 60_000)
 
     expect(api.unregisterPlatformAccessories).toHaveBeenCalledWith(
       'homebridge-myresideo',
@@ -444,6 +552,7 @@ describe('discovery and polling', () => {
     )
 
     handlers.shutdown()
+    jest.useRealTimers()
   })
 
   it('stops polling a corrupt accessory it unregistered', async () => {
@@ -463,13 +572,13 @@ describe('discovery and polling', () => {
     const internal = platform as unknown as {
       handlers: Map<string, unknown>
       locationByDevice: Map<string, number>
-      pruneCorruptAccessories: () => void
+      unregisterAccessories: (stale: PlatformAccessory[]) => void
     }
     expect(internal.handlers.has('dev-1')).toBe(true)
 
-    // Simulate the cached record losing its deviceID, then prune.
+    // Simulate the cached record losing its deviceID, then remove it.
     platform.accessories[0].context.device = {}
-    internal.pruneCorruptAccessories()
+    internal.unregisterAccessories([platform.accessories[0]])
 
     expect(api.unregisterPlatformAccessories).toHaveBeenCalled()
     expect(internal.handlers.has('dev-1')).toBe(false)
@@ -484,8 +593,8 @@ describe('discovery and polling', () => {
   })
 
   it('skips a discovered detector that has no deviceID', async () => {
-    // Registering it would mint an accessory that pruneCorruptAccessories then
-    // deletes, so it is skipped up front with an explanation instead.
+    // Registering it would mint an accessory that no later list can match, so it
+    // is skipped up front with an explanation instead.
     mockGetLocations.mockResolvedValue([{
       locationID: 42,
       devices: [
@@ -505,6 +614,8 @@ describe('discovery and polling', () => {
     expect(api.registerPlatformAccessories).toHaveBeenCalledTimes(1)
     expect(log.info).toHaveBeenCalledWith(expect.stringContaining('Discovered 1 water leak detector'))
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('without a deviceID'))
+    // A location ID belongs to the user's account and stays out of the log.
+    expect(log.warn).not.toHaveBeenCalledWith(expect.stringContaining('42'))
     expect(api.unregisterPlatformAccessories).not.toHaveBeenCalled()
 
     handlers.shutdown()
@@ -819,10 +930,18 @@ describe('discovery error handling', () => {
 
   it.each([
     ['a forbidden (403) error', () => new ForbiddenError('forbidden')],
-    ['a non-retryable 404', () => new ApiResponseError(404, 'not found')],
-  ])('does not retry discovery after %s', async (_label, makeErr) => {
+    ['a 404', () => new ApiResponseError(404, 'not found')],
+    ['a 401 on a token that Resideo had just issued', () => new AuthenticationError('unauthorized')],
+  ])('keeps retrying discovery after %s', async (_label, makeErr) => {
+    // None of these proves that the link or the API key is bad: a gateway in
+    // front of the API answers the same way during an incident. The poll loop
+    // already keeps trying after them, so a start during the incident must too.
     jest.useFakeTimers()
-    mockGetLocations.mockRejectedValue(makeErr())
+    jest.spyOn(Math, 'random').mockReturnValue(0.5)
+    mockGetLocations
+      .mockRejectedValueOnce(makeErr())
+      .mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
+    mockGetDetector.mockResolvedValue(leakDevice)
 
     const log = makeLog()
     const { api, handlers } = makeApi()
@@ -830,11 +949,10 @@ describe('discovery error handling', () => {
 
     handlers.didFinishLaunching()
     await jest.advanceTimersByTimeAsync(0)
+    expect(log.error).not.toHaveBeenCalledWith(expect.stringContaining('non-recoverable'))
 
-    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('non-recoverable'))
-
-    await jest.advanceTimersByTimeAsync(5 * 60_000)
-    expect(mockGetLocations).toHaveBeenCalledTimes(1)
+    await jest.advanceTimersByTimeAsync(15_000)
+    expect(api.registerPlatformAccessories).toHaveBeenCalledTimes(1)
 
     handlers.shutdown()
   })

@@ -37,9 +37,14 @@ exports.CLOUD_OFFLINE_SUMMARY = 'Homebridge has not reached Resideo for 5 minute
 exports.CLOUD_DEGRADED_SUMMARY = 'Resideo reports every water leak detector offline. This is most likely a Resideo cloud problem.';
 /** Fewest published detectors for an all-offline report to count as a cloud problem. */
 exports.CLOUD_DEGRADED_MIN_DETECTORS = 2;
-function readingFrom(device, isOfflineHeld) {
+/**
+ * `prior` is the last reading of the same detector. Its leak stands while the
+ * new record proves neither wet nor dry, so a wet detector that goes offline
+ * does not close its own page.
+ */
+function readingFrom(device, isOfflineHeld, prior) {
     return {
-        leak: (0, mappers_1.isLeakDetected)(device),
+        leak: (0, mappers_1.knownLeakState)(device) ?? prior?.leak ?? false,
         offline: !isOfflineHeld && !(0, mappers_1.isDeviceActive)(device),
         lowBattery: (0, mappers_1.isLowBattery)(device.batteryRemaining),
     };
@@ -125,7 +130,7 @@ class ResideoSignals {
         if (this.#isClosed || device.deviceID.length === 0) {
             return;
         }
-        const reading = readingFrom(device, isOfflineHeld);
+        const reading = readingFrom(device, isOfflineHeld, this.#readings.get(device.deviceID));
         this.#readings.set(device.deviceID, reading);
         this.#covered.add(device.deviceID);
         if (reading.leak) {

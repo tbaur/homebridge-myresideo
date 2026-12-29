@@ -49,6 +49,11 @@ function findDevice(devices: WaterLeakDetector[], name: string): WaterLeakDetect
   return device
 }
 
+// The fixtures check in on this day. Days later the same records would be old.
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T12:00:00Z'))
+})
+
 afterEach(() => nock.cleanAll())
 
 describe('locations fixture → client → mappers', () => {

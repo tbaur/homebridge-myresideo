@@ -14,10 +14,30 @@
  *   - Battery          (level + low-battery status)
  *   - Contact Sensor   (optional "freeze" trigger derived from temperature;
  *                       CONTACT_NOT_DETECTED == freezing)
+ *
+ * HomeKit reads every value through a handler that answers only while the value
+ * is known. When it is not, the read fails and the Home app shows No Response:
+ * a tile that says "no leak" must mean that somebody looked.
  */
 import type { PlatformAccessory } from 'homebridge';
 import type { LeakDetectorOptions, WaterLeakDetector } from '../types';
 import type ResideoPlatform from '../platform';
+/**
+ * Where a record came from: `live` is what Resideo just said, `held` is the last
+ * trusted record shown through a short unreachable report, and `cached` is what
+ * Homebridge saved before this process started.
+ */
+export type RecordSource = 'live' | 'held' | 'cached';
+/**
+ * Make a restored accessory answer every read with No Response.
+ *
+ * Homebridge restores the values HomeKit last saw. Without a handler they are
+ * served as if they were current: before the first answer from Resideo, for as
+ * long as the config is invalid, and for good when sign-in is refused. A
+ * {@link LeakSensorAccessory} replaces these handlers with its own. This does
+ * not use the saved context, which may be missing or damaged.
+ */
+export declare function refuseReadings(platform: ResideoPlatform, accessory: PlatformAccessory): void;
 export declare class LeakSensorAccessory {
     private readonly platform;
     private readonly accessory;
@@ -28,6 +48,10 @@ export declare class LeakSensorAccessory {
     private readonly freezeService?;
     private readonly options;
     private readonly defaultFreezeThreshold?;
+    /** Epoch ms of the last record from Resideo, or `undefined` before the first. */
+    private recordAt?;
+    /** Epoch ms at which each service's reading was last confirmed. Absent means it is not known. */
+    private readonly readingAt;
     /** Last-logged alarm summary, so an unchanged alarm set isn't re-logged each poll. */
     private lastAlarmSignature?;
     /** Last observed state, so transitions are logged once instead of every poll. */
@@ -46,7 +70,18 @@ export declare class LeakSensorAccessory {
      * one-line boot state summary); only subsequent *transitions* are logged here.
      */
     private baselineEstablished;
-    constructor(platform: ResideoPlatform, accessory: PlatformAccessory, options: LeakDetectorOptions, defaultFreezeThreshold?: number);
+    constructor(platform: ResideoPlatform, accessory: PlatformAccessory, options: LeakDetectorOptions, defaultFreezeThreshold?: number, source?: RecordSource);
+    private answerSensor;
+    /** Answer reads with the stored value while the service's reading is confirmed. */
+    private answerReading;
+    /** Answer reads with the stored value while Resideo is answering for this detector. */
+    private answerStatus;
+    private answerWhile;
+    private isCurrent;
+    /** The service's reading is what the last record says, so reads may answer with it. */
+    private confirm;
+    /** The service's reading is not known, so reads fail until a record confirms it. */
+    private forget;
     /** HomeKit / log display name for this detector. */
     get displayName(): string;
     /**
@@ -65,20 +100,20 @@ export declare class LeakSensorAccessory {
      * discovery both reject those, so reaching here means something upstream changed,
      * and caching one would corrupt `context.device` and cost the user this accessory.
      */
-    updateStatus(device: WaterLeakDetector, latencyMs?: number): void;
+    updateStatus(device: WaterLeakDetector, latencyMs?: number, source?: RecordSource): void;
+    private applyRecord;
+    /** What a record says about the detector. A value that it does not prove is `undefined`. */
+    private observe;
+    /** Send a record from Resideo to HomeKit. */
+    private publish;
     /**
      * Update the Battery service. Only asserts a level when the API reports one;
      * defaulting a missing reading to "100% / normal" would mislead during outages.
      * When the reading disappears, raise StatusFault so a stale level is not
-     * presented as current (mirrors temperature/humidity handling).
+     * presented as current. The level itself stays readable while the detector is
+     * reachable: a battery gap must not take down a leak tile that is working.
      */
     private updateBattery;
-    /**
-     * Update the optional freeze Contact Sensor and report the freeze state used
-     * for logging. The state is only "known" (not `undefined`) when the sensor is
-     * enabled and a real temperature reading backs it.
-     */
-    private updateFreezeService;
     /**
      * Log a one-line, named readings summary when the device's cloud check-in
      * timestamp (`lastCheckin`) advances. Because these detectors upload to the
@@ -108,10 +143,11 @@ export declare class LeakSensorAccessory {
      */
     private logObservedState;
     /**
-     * Update a sensor reading. Pushes the value whenever one is present (so the
-     * last-known reading is still shown), and raises a general fault when the
-     * reading is missing or the device is offline (and the value is therefore
-     * stale) instead of presenting unreliable data as current.
+     * Update a sensor reading. A value from a reachable detector is pushed and
+     * confirmed. When the detector is offline the value is stale, so reads fail at
+     * once. When the reading is only missing, the last one stays readable until it
+     * is too old, so a one-off gap does not make the tile flicker. Both raise a
+     * general fault.
      *
      * A non-finite value (NaN or Infinity from a malformed payload) says nothing
      * about the sensor, so it counts as missing rather than being presented as

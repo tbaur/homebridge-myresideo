@@ -150,7 +150,11 @@ export class ResideoApiClient {
       if (!Array.isArray(parsed)) {
         throw new ApiParseError('Locations response was not an array; the API returned an unexpected payload.')
       }
-      return parsed
+      // One unreadable entry must not cost the user every other detector.
+      return parsed.filter(isLocation).map(location => ({
+        ...location,
+        devices: Array.isArray(location.devices) ? location.devices.filter(isObject) : [],
+      }))
     })
   }
 
@@ -372,10 +376,18 @@ function assertWaterLeakDetector(parsed: unknown): WaterLeakDetector {
   return device
 }
 
-/** Path-only URL description for error messages (never includes query/secrets). */
+function isObject(value: unknown): value is object {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isLocation(value: unknown): value is ResideoLocation {
+  return isObject(value)
+}
+
+/** URL path for error messages. Leaves out the query, which holds the API key, and the device ID. */
 function describeUrl(url: string): string {
   try {
-    return new URL(url).pathname
+    return new URL(url).pathname.replace(new RegExp(`(/${WATER_LEAK_DETECTOR_TYPE})/.*$`), '$1')
   } catch {
     return 'API'
   }

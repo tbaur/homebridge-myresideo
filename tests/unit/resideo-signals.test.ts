@@ -224,6 +224,24 @@ describe('ResideoSignals', () => {
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
   })
 
+  it.each([
+    ['an unreachable detector says dry', { isAlive: false, waterPresent: false }],
+    ['a record leaves the leak state out', { waterPresent: undefined }],
+  ])('keeps the leak page open when %s', (_label, fields) => {
+    signals.observe(detector({ waterPresent: true }))
+    signals.settle(['dev-1'])
+
+    signals.beginPoll(false)
+    signals.observe(detector(fields))
+    signals.settle(['dev-1'])
+    expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
+
+    signals.beginPoll(false)
+    signals.observe(detector({ waterPresent: false }))
+    signals.settle(['dev-1'])
+    expect(writer.last(SIGNAL_LEAK)?.active).toBe(false)
+  })
+
   it('pages cloud-offline instead of detector-offline when every detector is offline', () => {
     signals.observe(detector({ deviceID: 'a', isAlive: false }))
     signals.observe(detector({ deviceID: 'b', isDeviceOffline: true }))

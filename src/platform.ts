@@ -12,6 +12,7 @@ import type {
   API,
   Characteristic as CharacteristicClass,
   DynamicPlatformPlugin,
+  HapStatusError,
   Logging,
   PlatformAccessory,
   Service as ServiceClass,
@@ -19,7 +20,8 @@ import type {
 
 import { ResideoApiClient, TokenManager } from './api'
 import { TokenStore } from './api/token-store'
-import { LeakSensorAccessory } from './devices/leak-sensor'
+import { LeakSensorAccessory, refuseReadings } from './devices/leak-sensor'
+import type { RecordSource } from './devices/leak-sensor'
 import { DiagnosticsCollector } from './diagnostics/collector'
 import type { DiagnosticsReaders } from './diagnostics/collector'
 import {
@@ -28,7 +30,6 @@ import {
   resolveRestTransportState,
 } from './diagnostics/format'
 import {
-  ApiResponseError,
   AuthenticationError,
   ConfigurationError,
   ForbiddenError,
@@ -44,18 +45,22 @@ import type { ResideoSignals, SignInFailure } from './resideo-signals'
 import {
   DEFAULT_OFFLINE_HOLD_MIN,
   DEFAULT_REFRESH_RATE_SEC,
+  DEFAULT_REQUEST_TIMEOUT_MS,
   EMPTY_DISCOVERY_QUIET_AFTER_ATTEMPTS,
   INITIAL_DISCOVERY_RETRY_MS,
+  MAX_API_RETRY_ATTEMPTS,
   MAX_DIAGNOSTICS_INTERVAL_SEC,
   MAX_DISCOVERY_RETRY_MS,
   MAX_OFFLINE_HOLD_MIN,
   MAX_REFRESH_RATE_SEC,
   MIN_DIAGNOSTICS_INTERVAL_SEC,
+  MIN_READING_LIMIT_MS,
   MIN_REFRESH_RATE_SEC,
   PLATFORM_NAME,
   PLUGIN_NAME,
   POLL_DEVICE_CONCURRENCY,
   STALE_REMOVAL_CONFIRMATIONS,
+  STALE_REMOVAL_MIN_MS,
   TOKEN_REFRESH_FAILURE_COOLDOWN_MS,
   UUID_PREFIX,
 } from './settings'
@@ -128,10 +133,12 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
    *  discovery retry that re-registers the same detectors does not re-log it. */
   private readonly bootSummaryLogged = new Set<string>()
   /**
-   * Consecutive non-empty discoveries that omitted each device ID. Cleared when
-   * the device reappears; removal requires {@link STALE_REMOVAL_CONFIRMATIONS}.
+   * Consecutive non-empty discoveries that omitted each cached accessory, and
+   * when the first one did, by the monotonic clock. Keyed by {@link removalKey}
+   * and cleared when the detector reappears. Removal requires
+   * {@link STALE_REMOVAL_CONFIRMATIONS} over at least {@link STALE_REMOVAL_MIN_MS}.
    */
-  private readonly pendingRemovalCounts = new Map<string, number>()
+  private readonly pendingRemovals = new Map<string, { count: number, since: number }>()
 
   private tokenManager?: TokenManager
   private tokenStore?: TokenStore
@@ -275,8 +282,33 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     this.diagnostics?.stateChange()
   }
 
+  /** The error that makes the Home app show No Response for a value that is not known. */
+  noResponse(): HapStatusError {
+    return new this.api.hap.HapStatusError(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE)
+  }
+
+  /**
+   * How long HomeKit keeps a reading that Resideo has stopped confirming.
+   *
+   * This is the age of the last answer, not of the detector's last check-in. A
+   * detector that reports once a day has a reading that is hours old and still
+   * current, but a leak that starts while Resideo cannot be asked would not show.
+   * An unreachable cloud gets the same patience as an unreachable detector, the
+   * offline hold. It is never less than two polls with all their retries, so one
+   * missed poll cannot make a tile flicker.
+   */
+  get readingLimitMs(): number {
+    const twoPollsMs = 2 * this.refreshRateMs + MAX_API_RETRY_ATTEMPTS * DEFAULT_REQUEST_TIMEOUT_MS
+    return Math.max(this.offlineHoldMs, MIN_READING_LIMIT_MS, twoPollsMs)
+  }
+
   /** Restore an accessory from the Homebridge cache. */
   configureAccessory(accessory: PlatformAccessory): void {
+    refuseReadings(this, accessory)
+    if (typeof accessory.context !== 'object' || accessory.context === null) {
+      // A damaged cache file. A throw here would stop Homebridge.
+      accessory.context = {}
+    }
     if (this.disabled) {
       this.log.debug(
         `Platform disabled by invalid config; cached accessory "${accessory.displayName}" will not be updated.`,
@@ -284,8 +316,13 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     }
     this.accessories.push(accessory)
     // The cache holds the last state this plugin showed, so a placeholder
-    // record right after a restart can be held against it.
-    this.deviceHold.seed(accessory.context.device as WaterLeakDetector | undefined)
+    // record right after a restart can be held against it. After a longer gap
+    // nobody knows what happened in between, so that state is not used.
+    const { readAt } = accessory.context
+    const ageMs = typeof readAt === 'number' ? Date.now() - readAt : -1
+    if (ageMs >= 0 && ageMs < this.readingLimitMs) {
+      this.deviceHold.seed(accessory.context.device as WaterLeakDetector | undefined)
+    }
   }
 
   private get offlineHoldMs(): number {
@@ -327,12 +364,12 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
             continue
           }
           // A detector with no deviceID cannot be mapped to a stable accessory:
-          // registering it would produce an accessory that pruneCorruptAccessories
-          // later deletes. Skip it and say so rather than churning HomeKit.
+          // registering it would produce one that no later list can match. Skip it
+          // and say so rather than churning HomeKit.
           if (!hasUsableDeviceId(device)) {
             this.log.warn(
-              `Skipping a leak detector in location ${location.locationID} that Resideo `
-              + 'reported without a deviceID; it cannot be mapped to a HomeKit accessory.',
+              'Skipping a leak detector that Resideo reported without a deviceID; '
+              + 'it cannot be mapped to a HomeKit accessory.',
             )
             continue
           }
@@ -340,14 +377,14 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
         }
       }
 
-      // After a few empty retries, keep looking but stop spamming per-attempt
-      // info/warn. A long Resideo outage would otherwise fill the Homebridge log;
-      // we still emit an occasional status line so quiet ≠ gave up.
-      const quietEmptyRetry = (
-        detectors.length === 0
-        && this.discoveryAttempt >= EMPTY_DISCOVERY_QUIET_AFTER_ATTEMPTS
-      )
-      if (quietEmptyRetry) {
+      const discoveredIds = new Set(detectors.map(d => d.device.deviceID))
+
+      // After a few empty or partial retries, keep looking but stop spamming
+      // per-attempt info/warn. A long Resideo outage would otherwise fill the
+      // Homebridge log; we still emit an occasional status line so quiet ≠ gave up.
+      const isQuiet = this.discoveryAttempt >= EMPTY_DISCOVERY_QUIET_AFTER_ATTEMPTS
+      const quietEmptyRetry = detectors.length === 0 && isQuiet
+      if (quietEmptyRetry || (isQuiet && this.missingAccessories(discoveredIds).length > 0)) {
         this.log.debug(`Discovered ${detectors.length} water leak detector(s)`)
       } else {
         this.log.info(`Discovered ${detectors.length} water leak detector(s)`)
@@ -377,8 +414,6 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
           } else {
             this.log.warn(message)
           }
-          // Corrupt cache entries without a deviceID are still safe to drop.
-          this.pruneCorruptAccessories()
           this.restoreHandlersFromCache()
           if (this.handlers.size > 0) {
             await this.runPollCycle()
@@ -403,13 +438,11 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
 
       this.emptyDiscoveryActive = false
 
-      for (const { device, locationId } of detectors) {
-        this.registerDevice(device, locationId)
+      for (const { device, locationId, isOfflineHeld } of detectors) {
+        this.registerDevice(device, locationId, isOfflineHeld ? 'held' : 'live')
       }
 
-      this.pruneCorruptAccessories()
-      const discoveredIds = new Set(detectors.map(d => d.device.deviceID))
-      const hasUnresolvedMissing = this.cachedDetectorIds().some(id => !discoveredIds.has(id))
+      const hasUnresolvedMissing = this.missingAccessories(discoveredIds).length > 0
 
       // Never advance stale-removal confirmations or unregister while unstable
       // (degraded health, open breaker, or empty-discovery mode).
@@ -427,9 +460,9 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
       this.recordDiscoverySignals(detectors)
 
       // Partial / unresolved lists keep polling what we have and re-discover
-      // until missing detectors are confirmed gone (or they reappear).
-      if (this.pendingRemovalCounts.size > 0 || hasUnresolvedMissing) {
-        this.discoveryAttempt = 0
+      // until missing detectors are confirmed gone (or they reappear). That can
+      // take a day, so the attempt count is kept and the backoff grows.
+      if (this.pendingRemovals.size > 0 || hasUnresolvedMissing) {
         await this.runPollCycle()
         this.startPolling()
         this.startDiagnostics()
@@ -462,26 +495,19 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
 
   /**
    * Errors that retrying discovery cannot resolve, so we stop instead of
-   * looping the capped backoff forever and spamming the log. This covers bad
-   * credentials/re-link conditions ({@link AuthenticationError} and its
-   * {@link RefreshTokenInvalidError} subclass, {@link ConfigurationError}), a
-   * permissions problem ({@link ForbiddenError}), and any non-retryable HTTP
-   * response such as a 404 ({@link ApiResponseError} with `isRetryable === false`).
-   * Transient 5xx/network/timeout errors remain retryable. A one-off
-   * {@link ApiParseError} (e.g. HTML/WAF body) is also retried — permanent
-   * schema breaks will keep failing until the cloud recovers or the user
-   * intervenes, but will not leave the plugin inert after a single blip.
+   * looping the capped backoff forever and spamming the log. Only the token
+   * endpoint can say this: the refresh token is spent
+   * ({@link RefreshTokenInvalidError}), or the API key and secret are wrong
+   * ({@link ConfigurationError}). The user has to change the config and restart
+   * Homebridge for either.
+   *
+   * Every other answer can pass, so it is retried. A 401 for a token that
+   * Resideo has just issued, a 403, a 404 and an unparseable body are also what
+   * a gateway sends during an incident. Stopping on one would leave every
+   * detector dead until somebody restarted Homebridge.
    */
   private isFatal(err: unknown): boolean {
-    if (err instanceof AuthenticationError
-      || err instanceof ConfigurationError
-      || err instanceof ForbiddenError) {
-      return true
-    }
-    if (err instanceof ApiResponseError) {
-      return !err.isRetryable
-    }
-    return false
+    return err instanceof RefreshTokenInvalidError || err instanceof ConfigurationError
   }
 
   /**
@@ -525,7 +551,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     this.log.info(`Retrying discovery every ${waitSec}s (next message upon recovery)`)
   }
 
-  private registerDevice(device: WaterLeakDetector, locationId: number): void {
+  private registerDevice(device: WaterLeakDetector, locationId: number, source: RecordSource = 'live'): void {
     const rawOptions = this.optionsForDevice(device.deviceID)
     // Drop out-of-range/non-numeric thresholds here so the device's own limit
     // (or the plugin default) is used, matching what validateConfig warns about.
@@ -539,6 +565,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     this.locationByDevice.set(device.deviceID, locationId)
 
     let accessory = this.accessories.find(a => a.UUID === uuid)
+    const isRenamed = accessory !== undefined && accessory.displayName !== displayName
     if (accessory) {
       accessory.context.device = device
       // Persist locationId so a later empty-discovery outage can keep polling
@@ -556,15 +583,25 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
       this.log.info(`Registered new water leak detector: ${displayName}`)
     }
 
-    const handler = new LeakSensorAccessory(this, accessory, options, defaultFreezeThreshold)
-    this.handlers.set(device.deviceID, handler)
+    const existing = this.handlers.get(device.deviceID)
+    if (existing && !isRenamed) {
+      // A discovery retry. A new handler would forget which readings are current
+      // and log no transition for what this record changes.
+      existing.updateStatus(device, undefined, source)
+    } else {
+      this.handlers.set(
+        device.deviceID,
+        new LeakSensorAccessory(this, accessory, options, defaultFreezeThreshold, source),
+      )
+    }
 
     // One-line state summary at boot so the log shows each detector's condition,
     // not just the discovered count. Healthy devices read calmly; problems are
     // capitalized in the summary so they stand out (see describeDeviceState). Logged
     // once per device (the accessory establishes its baseline silently, so this is
     // the single startup state report) and never re-logged on a discovery retry.
-    if (!this.bootSummaryLogged.has(device.deviceID)) {
+    // A record from the cache is not the detector's condition, so it is not reported.
+    if (source !== 'cached' && !this.bootSummaryLogged.has(device.deviceID)) {
       this.bootSummaryLogged.add(device.deviceID)
       const summary = `${displayName}: ${describeDeviceState(device, options, defaultFreezeThreshold)}`
       // A leak or active alarm at startup is an actionable condition, so surface it
@@ -595,6 +632,23 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
   }
 
   /**
+   * Cached accessories that a list of these detectors does not account for. One
+   * with no saved deviceID counts as missing: a list that includes its detector
+   * repairs it, because {@link registerDevice} finds it by UUID.
+   */
+  private missingAccessories(discoveredIds: ReadonlySet<string>): PlatformAccessory[] {
+    return this.accessories.filter((accessory) => {
+      const id = (accessory.context.device as WaterLeakDetector | undefined)?.deviceID
+      return id === undefined || !discoveredIds.has(id)
+    })
+  }
+
+  /** What identifies an accessory while it waits for removal. */
+  private removalKey(accessory: PlatformAccessory): string {
+    return (accessory.context.device as WaterLeakDetector | undefined)?.deviceID || accessory.UUID
+  }
+
+  /**
    * Re-wire handlers from Homebridge cache when discovery returns empty but
    * accessories still carry a device + locationId from a prior successful pass.
    */
@@ -608,18 +662,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
       if (this.handlers.has(device.deviceID)) {
         continue
       }
-      this.registerDevice(device, locationId)
+      this.registerDevice(device, locationId, 'cached')
     }
-  }
-
-  /** Drop corrupt cache entries that have no deviceID; leave real detectors alone. */
-  private pruneCorruptAccessories(): void {
-    this.unregisterAccessories(
-      this.accessories.filter((accessory) => {
-        const id = (accessory.context.device as WaterLeakDetector | undefined)?.deviceID
-        return id === undefined || id === ''
-      }),
-    )
   }
 
   /**
@@ -646,8 +690,9 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
 
   /**
    * Track detectors missing from a non-empty discovery and only unregister after
-   * {@link STALE_REMOVAL_CONFIRMATIONS} consecutive omissions. A single partial
-   * cloud list must not wipe accessories. Caller must ensure
+   * {@link STALE_REMOVAL_CONFIRMATIONS} consecutive omissions that span at least
+   * {@link STALE_REMOVAL_MIN_MS}. A partial cloud list must not wipe accessories,
+   * even when Resideo repeats it for hours. Caller must ensure
    * {@link canSafelyRemoveStaleDetectors} is true.
    */
   private reconcileMissingDetectors(discoveredIds: Set<string>): void {
@@ -655,43 +700,42 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
       return
     }
 
-    for (const id of discoveredIds) {
-      this.pendingRemovalCounts.delete(id)
+    const missing = this.missingAccessories(discoveredIds)
+    const missingKeys = new Set(missing.map(accessory => this.removalKey(accessory)))
+    for (const key of this.pendingRemovals.keys()) {
+      if (!missingKeys.has(key)) {
+        this.pendingRemovals.delete(key)
+      }
     }
 
+    // The monotonic clock, because a host with no battery clock starts with the
+    // wrong time after a power cut and then jumps forward.
+    const now = performance.now()
     const confirmed: PlatformAccessory[] = []
-    for (const accessory of this.accessories) {
-      const id = (accessory.context.device as WaterLeakDetector | undefined)?.deviceID
-      if (id === undefined || id === '' || discoveredIds.has(id)) {
-        continue
-      }
-
-      const count = (this.pendingRemovalCounts.get(id) ?? 0) + 1
-      this.pendingRemovalCounts.set(id, count)
-      if (count >= STALE_REMOVAL_CONFIRMATIONS) {
+    for (const accessory of missing) {
+      const key = this.removalKey(accessory)
+      const { count, since } = this.pendingRemovals.get(key) ?? { count: 0, since: now }
+      this.pendingRemovals.set(key, { count: count + 1, since })
+      if (count + 1 >= STALE_REMOVAL_CONFIRMATIONS && now - since >= STALE_REMOVAL_MIN_MS) {
         confirmed.push(accessory)
         continue
       }
-      this.log.warn(
-        `Detector ${accessory.displayName} missing from cloud `
-        + `(${count}/${STALE_REMOVAL_CONFIRMATIONS}); not removing yet`,
-      )
+      const message = `Detector ${accessory.displayName} missing from cloud; not removing yet`
+      if (count === 0) {
+        this.log.warn(`${message} (it is removed after ${STALE_REMOVAL_MIN_MS / 3_600_000} hours missing)`)
+      } else {
+        this.log.debug(message)
+      }
     }
 
     // Re-check immediately before unregister in case health flipped mid-loop.
     if (confirmed.length > 0 && this.canSafelyRemoveStaleDetectors()) {
       this.unregisterAccessories(confirmed)
     } else if (confirmed.length > 0) {
+      // The counts stay, so the next stable list removes them.
       this.log.warn(
         `Deferring removal of ${confirmed.length} detector(s); platform became unstable`,
       )
-      for (const accessory of confirmed) {
-        const id = (accessory.context.device as WaterLeakDetector | undefined)?.deviceID
-        if (id) {
-          // Hold at the confirmation threshold without removing.
-          this.pendingRemovalCounts.set(id, STALE_REMOVAL_CONFIRMATIONS)
-        }
-      }
     }
   }
 
@@ -702,6 +746,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
 
     this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale)
     for (const accessory of stale) {
+      this.pendingRemovals.delete(this.removalKey(accessory))
       const index = this.accessories.indexOf(accessory)
       if (index !== -1) {
         this.accessories.splice(index, 1)
@@ -714,7 +759,6 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
       if (deviceID) {
         this.handlers.delete(deviceID)
         this.locationByDevice.delete(deviceID)
-        this.pendingRemovalCounts.delete(deviceID)
         this.deviceHold.release(deviceID)
         // Forget the boot-summary marker so a detector that later returns to the
         // account is reported again rather than being silently re-added.
@@ -741,8 +785,11 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
   }
 
   private optionsForDevice(deviceID: string): LeakDetectorOptions {
-    const override = this.config.options?.devices?.find(d => d.deviceID === deviceID)
-    return override ?? { deviceID }
+    // Hand-edited JSON can hold anything here, and one bad entry must not stop
+    // every detector from being discovered.
+    const devices: unknown = this.config.options?.devices
+    const entries: Array<LeakDetectorOptions | null> = Array.isArray(devices) ? devices : []
+    return entries.find(entry => entry?.deviceID === deviceID) ?? { deviceID }
   }
 
   private startPolling(): void {
@@ -828,7 +875,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
             return
           }
           const { device, isOfflineHeld } = this.deviceHold.apply(body)
-          handler.updateStatus(device, Date.now() - startedAt)
+          handler.updateStatus(device, Date.now() - startedAt, isOfflineHeld ? 'held' : 'live')
           this.signals?.observe(device, isOfflineHeld)
           sawBody = true
           ok++

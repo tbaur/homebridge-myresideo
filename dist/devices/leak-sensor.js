@@ -15,9 +15,14 @@
  *   - Battery          (level + low-battery status)
  *   - Contact Sensor   (optional "freeze" trigger derived from temperature;
  *                       CONTACT_NOT_DETECTED == freezing)
+ *
+ * HomeKit reads every value through a handler that answers only while the value
+ * is known. When it is not, the read fails and the Home app shows No Response:
+ * a tile that says "no leak" must mean that somebody looked.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.LeakSensorAccessory = void 0;
+exports.refuseReadings = refuseReadings;
 const utils_1 = require("../utils");
 /**
  * Clamp `value` into the range the characteristic itself advertises. HAP rejects
@@ -31,6 +36,39 @@ function clampToCharacteristicRange(service, characteristic, value) {
     const props = service.getCharacteristic(characteristic)?.props;
     return Math.min(Math.max(value, props?.minValue ?? -Infinity), props?.maxValue ?? Infinity);
 }
+/** True when the service has this characteristic. `getCharacteristic` would add an optional one. */
+function hasCharacteristic(service, type) {
+    return service.characteristics.some(existing => existing.UUID === type.UUID);
+}
+/**
+ * Make a restored accessory answer every read with No Response.
+ *
+ * Homebridge restores the values HomeKit last saw. Without a handler they are
+ * served as if they were current: before the first answer from Resideo, for as
+ * long as the config is invalid, and for good when sign-in is refused. A
+ * {@link LeakSensorAccessory} replaces these handlers with its own. This does
+ * not use the saved context, which may be missing or damaged.
+ */
+function refuseReadings(platform, accessory) {
+    const { Service, Characteristic } = platform;
+    const readings = [
+        [Service.LeakSensor, [Characteristic.LeakDetected, Characteristic.StatusActive]],
+        [Service.Battery, [Characteristic.BatteryLevel, Characteristic.StatusLowBattery]],
+        [Service.TemperatureSensor, [Characteristic.CurrentTemperature]],
+        [Service.HumiditySensor, [Characteristic.CurrentRelativeHumidity]],
+        [Service.ContactSensor, [Characteristic.ContactSensorState]],
+    ];
+    for (const [serviceType, characteristicTypes] of readings) {
+        const service = accessory.getService(serviceType);
+        for (const type of [...characteristicTypes, Characteristic.StatusFault]) {
+            if (service && hasCharacteristic(service, type)) {
+                service.getCharacteristic(type).onGet(() => {
+                    throw platform.noResponse();
+                });
+            }
+        }
+    }
+}
 class LeakSensorAccessory {
     platform;
     accessory;
@@ -41,6 +79,10 @@ class LeakSensorAccessory {
     freezeService;
     options;
     defaultFreezeThreshold;
+    /** Epoch ms of the last record from Resideo, or `undefined` before the first. */
+    recordAt;
+    /** Epoch ms at which each service's reading was last confirmed. Absent means it is not known. */
+    readingAt = new Map();
     /** Last-logged alarm summary, so an unchanged alarm set isn't re-logged each poll. */
     lastAlarmSignature;
     /** Last observed state, so transitions are logged once instead of every poll. */
@@ -59,7 +101,7 @@ class LeakSensorAccessory {
      * one-line boot state summary); only subsequent *transitions* are logged here.
      */
     baselineEstablished = false;
-    constructor(platform, accessory, options, defaultFreezeThreshold) {
+    constructor(platform, accessory, options, defaultFreezeThreshold, source = 'live') {
         this.platform = platform;
         this.accessory = accessory;
         this.options = options;
@@ -108,7 +150,52 @@ class LeakSensorAccessory {
         else {
             this.removeService(this.accessory.getService(Service.ContactSensor));
         }
-        this.updateStatus(device);
+        this.answerReading(this.leakService, Characteristic.LeakDetected);
+        this.answerStatus(this.leakService, Characteristic.StatusActive);
+        this.answerStatus(this.leakService, Characteristic.StatusFault);
+        this.answerReading(this.batteryService, Characteristic.StatusLowBattery);
+        this.answerStatus(this.batteryService, Characteristic.StatusFault);
+        if (hasCharacteristic(this.batteryService, Characteristic.BatteryLevel)) {
+            this.answerReading(this.batteryService, Characteristic.BatteryLevel);
+        }
+        this.answerSensor(this.temperatureService, Characteristic.CurrentTemperature);
+        this.answerSensor(this.humidityService, Characteristic.CurrentRelativeHumidity);
+        this.answerSensor(this.freezeService, Characteristic.ContactSensorState);
+        this.applyRecord(device, source);
+    }
+    answerSensor(service, reading) {
+        if (service) {
+            this.answerReading(service, reading);
+            this.answerStatus(service, this.platform.Characteristic.StatusFault);
+        }
+    }
+    /** Answer reads with the stored value while the service's reading is confirmed. */
+    answerReading(service, type) {
+        this.answerWhile(service, type, () => this.isCurrent(this.readingAt.get(service)));
+    }
+    /** Answer reads with the stored value while Resideo is answering for this detector. */
+    answerStatus(service, type) {
+        this.answerWhile(service, type, () => this.isCurrent(this.recordAt));
+    }
+    answerWhile(service, type, isKnown) {
+        const characteristic = service.getCharacteristic(type);
+        characteristic.onGet(() => {
+            if (!isKnown()) {
+                throw this.platform.noResponse();
+            }
+            return characteristic.value;
+        });
+    }
+    isCurrent(at) {
+        return at !== undefined && Date.now() - at < this.platform.readingLimitMs;
+    }
+    /** The service's reading is what the last record says, so reads may answer with it. */
+    confirm(service) {
+        this.readingAt.set(service, Date.now());
+    }
+    /** The service's reading is not known, so reads fail until a record confirms it. */
+    forget(service) {
+        this.readingAt.delete(service);
     }
     /** HomeKit / log display name for this detector. */
     get displayName() {
@@ -134,94 +221,113 @@ class LeakSensorAccessory {
      * discovery both reject those, so reaching here means something upstream changed,
      * and caching one would corrupt `context.device` and cost the user this accessory.
      */
-    updateStatus(device, latencyMs) {
+    updateStatus(device, latencyMs, source = 'live') {
+        this.applyRecord(device, source, latencyMs);
+    }
+    applyRecord(device, source, latencyMs) {
         if (!(0, utils_1.hasUsableDeviceId)(device)) {
             this.platform.log.debug(`${this.displayName}: ignoring a status payload with no deviceID; keeping the last known state`);
             return;
         }
         this.accessory.context.device = device;
+        const state = this.observe(device);
+        const alarmActive = (0, utils_1.hasActiveAlarms)(device);
+        if (source === 'live') {
+            // Lets the next start tell a state from a minute ago from one of last week.
+            this.accessory.context.readAt = Date.now();
+        }
+        if (source !== 'cached') {
+            // A cached record is only the baseline for the log. It is not news, so
+            // HomeKit gets No Response until Resideo answers.
+            this.publish(state, alarmActive);
+        }
+        this.logCheckIn(device, latencyMs);
+        this.logActiveAlarms(device, alarmActive);
+        this.logObservedState(state);
+        this.baselineEstablished = true;
+    }
+    /** What a record says about the detector. A value that it does not prove is `undefined`. */
+    observe(device) {
+        const online = (0, utils_1.isDeviceActive)(device);
+        const batteryLevel = (0, utils_1.clampBatteryLevel)(device.batteryRemaining);
+        const temperature = device.currentSensorReadings?.temperature;
+        const freezeThreshold = this.freezeService && (0, utils_1.resolveFreezeThreshold)(device, this.options.freezeThresholdCelsius ?? this.defaultFreezeThreshold);
+        // The derived freeze state is only as trustworthy as the temperature it's
+        // computed from, so it is known only while `applyReading` would show that
+        // temperature. The two sensors cannot disagree about whether one exists.
+        const isFreezeKnown = freezeThreshold !== undefined && online && Number.isFinite(temperature);
+        return {
+            leak: (0, utils_1.knownLeakState)(device),
+            online,
+            lowBattery: batteryLevel === undefined ? undefined : (0, utils_1.isLowBattery)(device.batteryRemaining),
+            batteryLevel,
+            freezing: isFreezeKnown ? (0, utils_1.isFreezing)(temperature, freezeThreshold) : undefined,
+            temperature,
+            freezeThreshold,
+            humidity: device.currentSensorReadings?.humidity,
+        };
+    }
+    /** Send a record from Resideo to HomeKit. */
+    publish(state, alarmActive) {
         const { Characteristic } = this.platform;
+        const { leak, freezing } = state;
         // An unreachable device's readings are stale, and an active alarm is a
         // condition the user should see; both are surfaced as a HomeKit fault.
-        const offline = !(0, utils_1.isDeviceActive)(device);
-        const leak = (0, utils_1.isLeakDetected)(device);
-        const alarmActive = (0, utils_1.hasActiveAlarms)(device);
-        this.leakService.updateCharacteristic(Characteristic.LeakDetected, leak
-            ? Characteristic.LeakDetected.LEAK_DETECTED
-            : Characteristic.LeakDetected.LEAK_NOT_DETECTED);
+        const offline = !state.online;
+        this.recordAt = Date.now();
+        if (leak !== undefined) {
+            this.leakService.updateCharacteristic(Characteristic.LeakDetected, leak
+                ? Characteristic.LeakDetected.LEAK_DETECTED
+                : Characteristic.LeakDetected.LEAK_NOT_DETECTED);
+            this.confirm(this.leakService);
+        }
+        else if (offline) {
+            this.forget(this.leakService);
+        }
         this.leakService.updateCharacteristic(Characteristic.StatusActive, !offline);
         // The Leak Sensor is the primary service, so it carries the device-level
         // fault (offline or any active alarm) as a single "needs attention" signal.
         this.leakService.updateCharacteristic(Characteristic.StatusFault, offline || alarmActive
             ? Characteristic.StatusFault.GENERAL_FAULT
             : Characteristic.StatusFault.NO_FAULT);
-        const battery = (0, utils_1.clampBatteryLevel)(device.batteryRemaining);
-        this.updateBattery(device, battery);
-        const temperature = device.currentSensorReadings?.temperature;
+        this.updateBattery(state, offline);
         if (this.temperatureService) {
-            this.applyReading(this.temperatureService, Characteristic.CurrentTemperature, temperature, offline);
+            this.applyReading(this.temperatureService, Characteristic.CurrentTemperature, state.temperature, offline);
         }
-        const humidity = device.currentSensorReadings?.humidity;
         if (this.humidityService) {
-            this.applyReading(this.humidityService, Characteristic.CurrentRelativeHumidity, humidity, offline);
+            this.applyReading(this.humidityService, Characteristic.CurrentRelativeHumidity, state.humidity, offline);
         }
-        const freeze = this.updateFreezeService(device, temperature, offline);
-        this.logCheckIn(device, latencyMs);
-        this.logActiveAlarms(device, alarmActive);
-        this.logObservedState({
-            leak,
-            online: !offline,
-            lowBattery: battery === undefined ? undefined : (0, utils_1.isLowBattery)(device.batteryRemaining),
-            batteryLevel: battery,
-            freezing: freeze.freezing,
-            temperature,
-            freezeThreshold: freeze.threshold,
-            humidity,
-        });
-        this.baselineEstablished = true;
+        if (this.freezeService) {
+            const { CONTACT_DETECTED, CONTACT_NOT_DETECTED } = Characteristic.ContactSensorState;
+            this.applyReading(this.freezeService, Characteristic.ContactSensorState, freezing === undefined ? undefined : freezing ? CONTACT_NOT_DETECTED : CONTACT_DETECTED, offline);
+        }
     }
     /**
      * Update the Battery service. Only asserts a level when the API reports one;
      * defaulting a missing reading to "100% / normal" would mislead during outages.
      * When the reading disappears, raise StatusFault so a stale level is not
-     * presented as current (mirrors temperature/humidity handling).
+     * presented as current. The level itself stays readable while the detector is
+     * reachable: a battery gap must not take down a leak tile that is working.
      */
-    updateBattery(device, battery) {
+    updateBattery(state, offline) {
         const { Characteristic } = this.platform;
-        if (battery === undefined) {
+        const { batteryLevel, lowBattery } = state;
+        if (offline) {
+            this.forget(this.batteryService);
+        }
+        else {
+            this.confirm(this.batteryService);
+        }
+        if (batteryLevel === undefined) {
             this.batteryService.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.GENERAL_FAULT);
             return;
         }
-        this.batteryService.updateCharacteristic(Characteristic.BatteryLevel, battery);
-        this.batteryService.updateCharacteristic(Characteristic.StatusLowBattery, (0, utils_1.isLowBattery)(device.batteryRemaining)
+        this.batteryService.updateCharacteristic(Characteristic.BatteryLevel, batteryLevel);
+        this.answerReading(this.batteryService, Characteristic.BatteryLevel);
+        this.batteryService.updateCharacteristic(Characteristic.StatusLowBattery, lowBattery
             ? Characteristic.StatusLowBattery.BATTERY_LEVEL_LOW
             : Characteristic.StatusLowBattery.BATTERY_LEVEL_NORMAL);
         this.batteryService.updateCharacteristic(Characteristic.StatusFault, Characteristic.StatusFault.NO_FAULT);
-    }
-    /**
-     * Update the optional freeze Contact Sensor and report the freeze state used
-     * for logging. The state is only "known" (not `undefined`) when the sensor is
-     * enabled and a real temperature reading backs it.
-     */
-    updateFreezeService(device, temperature, offline) {
-        if (!this.freezeService) {
-            return {};
-        }
-        const { Characteristic } = this.platform;
-        const threshold = (0, utils_1.resolveFreezeThreshold)(device, this.options.freezeThresholdCelsius ?? this.defaultFreezeThreshold);
-        const freezing = (0, utils_1.isFreezing)(temperature, threshold);
-        this.freezeService.updateCharacteristic(Characteristic.ContactSensorState, freezing
-            ? Characteristic.ContactSensorState.CONTACT_NOT_DETECTED
-            : Characteristic.ContactSensorState.CONTACT_DETECTED);
-        // The derived freeze state is only as trustworthy as the temperature it's
-        // computed from, so fault it when the reading is missing, unusable or stale.
-        // This matches what `applyReading` treats as a reading, so the freeze sensor
-        // and the temperature sensor cannot disagree about whether one exists.
-        const hasReading = Number.isFinite(temperature);
-        this.freezeService.updateCharacteristic(Characteristic.StatusFault, !hasReading || offline
-            ? Characteristic.StatusFault.GENERAL_FAULT
-            : Characteristic.StatusFault.NO_FAULT);
-        return { freezing: hasReading ? freezing : undefined, threshold };
     }
     /**
      * Log a one-line, named readings summary when the device's cloud check-in
@@ -293,12 +399,15 @@ class LeakSensorAccessory {
         const prev = this.prev;
         const name = this.displayName;
         const { log } = this.platform;
+        // A record that proves neither wet nor dry changes nothing, so it must not
+        // log a leak as cleared.
+        const leak = state.leak ?? prev?.leak;
         // Only after a baseline exists; the discovery-time observation is silent.
         if (this.baselineEstablished && prev !== undefined) {
-            if (state.leak && !prev.leak) {
+            if (leak && !prev.leak) {
                 log.warn(`${name}: LEAK DETECTED`);
             }
-            else if (!state.leak && prev.leak) {
+            else if (!leak && prev.leak) {
                 log.info(`${name}: leak cleared`);
             }
             if (!state.online && prev.online) {
@@ -323,7 +432,7 @@ class LeakSensorAccessory {
                     log.info(`${name}: above freeze threshold (${state.temperature}°C)`);
                 }
             }
-            if (state.leak !== prev.leak
+            if (leak !== prev.leak
                 || state.online !== prev.online
                 || state.lowBattery !== prev.lowBattery
                 || state.freezing !== prev.freezing) {
@@ -331,20 +440,21 @@ class LeakSensorAccessory {
             }
         }
         this.prev = {
-            leak: state.leak,
+            leak,
             online: state.online,
             lowBattery: state.lowBattery,
             freezing: state.freezing,
         };
         const fmt = (value, unit) => typeof value === 'number' ? `${value}${unit}` : 'n/a';
-        log.debug(`${name}: poll ok — leak=${state.leak}, temp=${fmt(state.temperature, '°C')}, `
+        log.debug(`${name}: poll ok — leak=${state.leak ?? 'n/a'}, temp=${fmt(state.temperature, '°C')}, `
             + `humidity=${fmt(state.humidity, '%')}, battery=${fmt(state.batteryLevel, '%')}, online=${state.online}`);
     }
     /**
-     * Update a sensor reading. Pushes the value whenever one is present (so the
-     * last-known reading is still shown), and raises a general fault when the
-     * reading is missing or the device is offline (and the value is therefore
-     * stale) instead of presenting unreliable data as current.
+     * Update a sensor reading. A value from a reachable detector is pushed and
+     * confirmed. When the detector is offline the value is stale, so reads fail at
+     * once. When the reading is only missing, the last one stays readable until it
+     * is too old, so a one-off gap does not make the tile flicker. Both raise a
+     * general fault.
      *
      * A non-finite value (NaN or Infinity from a malformed payload) says nothing
      * about the sensor, so it counts as missing rather than being presented as
@@ -353,8 +463,12 @@ class LeakSensorAccessory {
     applyReading(service, characteristic, value, deviceOffline) {
         const { Characteristic } = this.platform;
         const hasReading = typeof value === 'number' && Number.isFinite(value);
-        if (hasReading) {
+        if (deviceOffline) {
+            this.forget(service);
+        }
+        else if (hasReading) {
             service.updateCharacteristic(characteristic, clampToCharacteristicRange(service, characteristic, value));
+            this.confirm(service);
         }
         service.updateCharacteristic(Characteristic.StatusFault, !hasReading || deviceOffline
             ? Characteristic.StatusFault.GENERAL_FAULT

@@ -73,7 +73,11 @@ class ResideoApiClient {
             if (!Array.isArray(parsed)) {
                 throw new errors_1.ApiParseError('Locations response was not an array; the API returned an unexpected payload.');
             }
-            return parsed;
+            // One unreadable entry must not cost the user every other detector.
+            return parsed.filter(isLocation).map(location => ({
+                ...location,
+                devices: Array.isArray(location.devices) ? location.devices.filter(isObject) : [],
+            }));
         });
     }
     /** GET a single water leak detector's current status. */
@@ -269,10 +273,16 @@ function assertWaterLeakDetector(parsed) {
     }
     return device;
 }
-/** Path-only URL description for error messages (never includes query/secrets). */
+function isObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function isLocation(value) {
+    return isObject(value);
+}
+/** URL path for error messages. Leaves out the query, which holds the API key, and the device ID. */
 function describeUrl(url) {
     try {
-        return new URL(url).pathname;
+        return new URL(url).pathname.replace(new RegExp(`(/${settings_1.WATER_LEAK_DETECTOR_TYPE})/.*$`), '$1');
     }
     catch {
         return 'API';

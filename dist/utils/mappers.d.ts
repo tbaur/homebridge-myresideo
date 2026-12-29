@@ -10,6 +10,14 @@
 import type { LeakDetectorOptions, WaterLeakDetector } from '../types';
 /** True when liquid water is currently detected. */
 export declare function isLeakDetected(device: Pick<WaterLeakDetector, 'waterPresent'>): boolean;
+/**
+ * The leak state that a record proves, or `undefined` when it proves none.
+ *
+ * A record that says wet is always believed. Dry is believed only from a
+ * detector that Resideo can reach: a record for an unreachable one says dry
+ * whether or not the detector is wet.
+ */
+export declare function knownLeakState(device: Pick<WaterLeakDetector, 'waterPresent' | 'isAlive' | 'isDeviceOffline' | 'hasDeviceCheckedIn' | 'lastCheckin'>): boolean | undefined;
 /** True when battery percentage is at or below the low-battery threshold. */
 export declare function isLowBattery(batteryRemaining: number | undefined, threshold?: number): boolean;
 /**
@@ -56,8 +64,10 @@ export declare function activeAlarmTypes(device: Pick<WaterLeakDetector, 'curren
  * True when the device should be reported as active in HomeKit. Treats an
  * explicit offline/not-alive/not-checked-in signal as inactive; missing fields
  * are optimistically treated as active (the API omits them for healthy devices).
+ * A check-in more than {@link MAX_CHECK_IN_AGE_MS} old is inactive whatever the
+ * flags say, because its readings no longer describe the room.
  */
-export declare function isDeviceActive(device: Pick<WaterLeakDetector, 'isAlive' | 'isDeviceOffline' | 'hasDeviceCheckedIn'>): boolean;
+export declare function isDeviceActive(device: Pick<WaterLeakDetector, 'isAlive' | 'isDeviceOffline' | 'hasDeviceCheckedIn' | 'lastCheckin'>): boolean;
 /**
  * Build a one-line, human-readable summary of a detector's state for the startup
  * discovery log. Healthy conditions render lowercase (`online`, `dry`); problems

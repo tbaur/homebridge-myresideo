@@ -20,7 +20,7 @@ import {
 import { PagerDutySignals } from './pagerduty-signals'
 import type { PagerDutySignalsOptions, SignalState } from './pagerduty-signals'
 import type { WaterLeakDetector } from './types'
-import { isDeviceActive, isLeakDetected, isLowBattery } from './utils/mappers'
+import { isDeviceActive, isLowBattery, knownLeakState } from './utils/mappers'
 
 /** Logged once, in this order, when the setting is on. */
 export const PAGERDUTY_STARTUP_LOG =
@@ -61,9 +61,14 @@ interface Reading {
   lowBattery: boolean
 }
 
-function readingFrom(device: WaterLeakDetector, isOfflineHeld: boolean): Reading {
+/**
+ * `prior` is the last reading of the same detector. Its leak stands while the
+ * new record proves neither wet nor dry, so a wet detector that goes offline
+ * does not close its own page.
+ */
+function readingFrom(device: WaterLeakDetector, isOfflineHeld: boolean, prior?: Reading): Reading {
   return {
-    leak: isLeakDetected(device),
+    leak: knownLeakState(device) ?? prior?.leak ?? false,
     offline: !isOfflineHeld && !isDeviceActive(device),
     lowBattery: isLowBattery(device.batteryRemaining),
   }
@@ -160,7 +165,7 @@ export class ResideoSignals {
     if (this.#isClosed || device.deviceID.length === 0) {
       return
     }
-    const reading = readingFrom(device, isOfflineHeld)
+    const reading = readingFrom(device, isOfflineHeld, this.#readings.get(device.deviceID))
     this.#readings.set(device.deviceID, reading)
     this.#covered.add(device.deviceID)
     if (reading.leak) {

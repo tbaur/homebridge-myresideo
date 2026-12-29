@@ -14,7 +14,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { promises as fs, readFileSync } from 'node:fs'
+import { promises as fs, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { PluginLogger } from '../types'
@@ -61,7 +61,8 @@ export interface TokenStoreOptions {
  * storage directory. Empty or stripped names fall back to `platform`.
  */
 export function sanitizeInstanceName(name: string | undefined): string {
-  if (!name) {
+  // The name comes from hand-editable JSON, and a throw here stops Homebridge.
+  if (typeof name !== 'string') {
     return 'platform'
   }
   const safe = name.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 64)
@@ -76,9 +77,12 @@ export function sanitizeInstanceName(name: string | undefined): string {
  * both the name and the API key still collide — give each block a unique `name`.
  */
 export function tokenStoreFileName(instanceName: string | undefined, consumerKey: string): string {
-  const namePart = sanitizeInstanceName(instanceName)
-  const keyPart = createHash('sha256').update(consumerKey).digest('hex').slice(0, 8)
-  return `${TOKEN_STORE_FILE_PREFIX}-${namePart}-${keyPart}.json`
+  return `${TOKEN_STORE_FILE_PREFIX}-${sanitizeInstanceName(instanceName)}${tokenStoreFileSuffix(consumerKey)}`
+}
+
+/** The end of the filename, which every instance that uses this API key shares. */
+function tokenStoreFileSuffix(consumerKey: string): string {
+  return `-${createHash('sha256').update(consumerKey).digest('hex').slice(0, 8)}.json`
 }
 
 /** Absolute path of the token store under Homebridge storage. */
@@ -92,6 +96,8 @@ export function resolveTokenStorePath(
 
 export class TokenStore {
   private readonly filePath: string | undefined
+  private readonly storageDir: string | undefined
+  private readonly fileSuffix: string
   private readonly sourceRefreshToken: string
   private readonly logger: PluginLogger
   private readonly now: () => number
@@ -100,6 +106,8 @@ export class TokenStore {
     this.sourceRefreshToken = options.sourceRefreshToken
     this.logger = options.logger ?? {}
     this.now = options.now ?? Date.now
+    this.storageDir = options.storageDir
+    this.fileSuffix = tokenStoreFileSuffix(options.consumerKey)
     this.filePath = resolveStorePath(options.storageDir, options.instanceName, options.consumerKey)
     if (!this.filePath) {
       this.logger.warn?.(
@@ -118,17 +126,23 @@ export class TokenStore {
    *
    * A missing, corrupt, or re-linked record is ignored so startup falls back
    * to the tokens in `config.json`.
+   *
+   * The filename holds the platform name, so a renamed platform has its live
+   * tokens under the old name. A refresh token works once, and falling back to
+   * the one in `config.json` would lock the user out. So this reads every store
+   * for the same API key and takes the newest that belongs to this link.
    */
   load(): StoredTokens | undefined {
-    const record = this.readRecord()
-    if (!record) {
+    const records = this.storePaths().map(path => readRecord(path)).filter(record => record !== undefined)
+    const own = records.filter(record => record.sourceRefreshToken === this.sourceRefreshToken)
+    if (own.length === 0) {
+      if (records.length > 0) {
+        this.logger.debug?.('Ignoring plugin token store from a previous account link')
+      }
       return undefined
     }
-    if (record.sourceRefreshToken !== this.sourceRefreshToken) {
-      this.logger.debug?.('Ignoring plugin token store from a previous account link')
-      return undefined
-    }
-    return { refreshToken: record.refreshToken, accessToken: record.accessToken }
+    const newest = own.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a))
+    return { refreshToken: newest.refreshToken, accessToken: newest.accessToken }
   }
 
   /**
@@ -166,15 +180,30 @@ export class TokenStore {
     }
   }
 
-  private readRecord(): TokenStoreRecord | undefined {
-    if (!this.filePath) {
-      return undefined
+  /** This instance's file first, then those that other platform names left for the same API key. */
+  private storePaths(): string[] {
+    if (!this.filePath || !this.storageDir) {
+      return []
     }
+    const paths = new Set([this.filePath])
     try {
-      return parseStoredRecord(readFileSync(this.filePath, 'utf8'))
-    } catch {
-      return undefined
+      for (const name of readdirSync(this.storageDir)) {
+        if (name.startsWith(`${TOKEN_STORE_FILE_PREFIX}-`) && name.endsWith(this.fileSuffix)) {
+          paths.add(join(this.storageDir, name))
+        }
+      }
+    } catch (err) {
+      this.logger.debug?.(`Could not list token stores: ${sanitizeError(err)}`)
     }
+    return [...paths]
+  }
+}
+
+function readRecord(path: string): TokenStoreRecord | undefined {
+  try {
+    return parseStoredRecord(readFileSync(path, 'utf8'))
+  } catch {
+    return undefined
   }
 }
 

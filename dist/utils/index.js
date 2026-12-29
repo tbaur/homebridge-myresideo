@@ -8,9 +8,10 @@
  * @fileoverview Utility barrel exports.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.sanitizeFreezeThreshold = exports.validateConfig = exports.sanitizeError = exports.sanitizeString = exports.parseRetryAfterMs = exports.delay = exports.backoffMs = exports.describeDeviceState = exports.activeAlarmTypes = exports.hasActiveAlarms = exports.isDeviceActive = exports.hasUsableDeviceId = exports.isWaterLeakDetector = exports.clampBatteryLevel = exports.isFreezing = exports.resolveFreezeThreshold = exports.isLowBattery = exports.isLeakDetected = void 0;
+exports.sanitizeFreezeThreshold = exports.validateConfig = exports.sanitizeError = exports.sanitizeString = exports.parseRetryAfterMs = exports.delay = exports.backoffMs = exports.describeDeviceState = exports.activeAlarmTypes = exports.hasActiveAlarms = exports.isDeviceActive = exports.hasUsableDeviceId = exports.isWaterLeakDetector = exports.clampBatteryLevel = exports.isFreezing = exports.resolveFreezeThreshold = exports.isLowBattery = exports.knownLeakState = exports.isLeakDetected = void 0;
 var mappers_1 = require("./mappers");
 Object.defineProperty(exports, "isLeakDetected", { enumerable: true, get: function () { return mappers_1.isLeakDetected; } });
+Object.defineProperty(exports, "knownLeakState", { enumerable: true, get: function () { return mappers_1.knownLeakState; } });
 Object.defineProperty(exports, "isLowBattery", { enumerable: true, get: function () { return mappers_1.isLowBattery; } });
 Object.defineProperty(exports, "resolveFreezeThreshold", { enumerable: true, get: function () { return mappers_1.resolveFreezeThreshold; } });
 Object.defineProperty(exports, "isFreezing", { enumerable: true, get: function () { return mappers_1.isFreezing; } });

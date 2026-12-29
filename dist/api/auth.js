@@ -343,10 +343,12 @@ function mapTokenError(status, rawBody, retryAfterHeader) {
             retryAfterMs: (0, backoff_1.parseRetryAfterMs)(retryAfterHeader),
         });
     }
-    if (status >= 500) {
+    if (status !== 400) {
+        // A 5xx, or a 403, 404 or 408 from whatever answers in front of the token
+        // service, says nothing about the refresh token, so it is worth retrying.
         return new errors_1.NetworkError(`Token endpoint returned status ${status}`);
     }
-    // Any other 4xx: treat as a re-link condition rather than guessing.
+    // Any other 400: treat as a re-link condition rather than guessing.
     return new errors_1.RefreshTokenInvalidError(`Token refresh was rejected (HTTP ${status}); re-link your account in the plugin settings.`);
 }
 /** Best-effort extraction of the OAuth2 `error` code from a response body. */
