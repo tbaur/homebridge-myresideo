@@ -53,6 +53,16 @@ function readStorageDir(api) {
     }
     return undefined;
 }
+/** The leak state saved on an accessory. The cache is a file that can hold anything, so only a boolean counts. */
+function savedLeakState(accessory) {
+    const leak = accessory.context.leak;
+    return typeof leak === 'boolean' ? leak : undefined;
+}
+/** How long lists had left an accessory out before the last restart, if the saved value can be true. */
+function savedMissingMs(accessory) {
+    const missingMs = accessory.context.missingMs;
+    return typeof missingMs === 'number' && missingMs >= 0 && missingMs <= settings_1.STALE_REMOVAL_MIN_MS ? missingMs : undefined;
+}
 class ResideoPlatform {
     log;
     api;
@@ -66,10 +76,20 @@ class ResideoPlatform {
      *  discovery retry that re-registers the same detectors does not re-log it. */
     bootSummaryLogged = new Set();
     /**
-     * Consecutive non-empty discoveries that omitted each device ID. Cleared when
-     * the device reappears; removal requires {@link STALE_REMOVAL_CONFIRMATIONS}.
+     * Accessories that the last non-empty list left out and whose own endpoint has
+     * not answered since, with how many lists in this run counted toward removal.
+     * Keyed by {@link accessoryKey}. The time they have been missing is saved on the
+     * accessory, so that a daily restart does not start the wait again.
      */
-    pendingRemovalCounts = new Map();
+    pendingRemovals = new Map();
+    /** Detectors whose own endpoint has answered since the last list. */
+    answeredSinceList = new Set();
+    /**
+     * When the last list that counts toward removal arrived, by the monotonic
+     * clock. Unset after an empty, unreadable or unstable one, because nobody
+     * knows whether a detector was missing in between.
+     */
+    countedListAt;
     tokenManager;
     tokenStore;
     client;
@@ -96,8 +116,8 @@ class ResideoPlatform {
     /** House-level PagerDuty signals. Absent unless options.pagerdutySignals is on. */
     signals;
     /**
-     * The poll that follows a non-empty locations list keeps that list's coverage,
-     * so a per-detector GET that throws still counts as the body the list supplied.
+     * The poll that follows a non-empty locations list counts as having reached
+     * Resideo even when every per-detector GET in it throws.
      */
     signalsInherit = false;
     /**
@@ -198,15 +218,55 @@ class ResideoPlatform {
     recordStateChange() {
         this.diagnostics?.stateChange();
     }
+    /** Have Homebridge write an accessory's saved context to disk now. */
+    saveAccessory(accessory) {
+        this.api.updatePlatformAccessories([accessory]);
+    }
+    /** The error that makes the Home app show No Response for a value that is not known. */
+    noResponse() {
+        return new this.api.hap.HapStatusError(this.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE);
+    }
+    /**
+     * How long HomeKit keeps a reading that Resideo has stopped confirming.
+     *
+     * This is the age of the last answer, not of the detector's last check-in. A
+     * detector that reports once a day has a reading that is hours old and still
+     * current, but a leak that starts while Resideo cannot be asked would not show.
+     * An unreachable cloud gets the same patience as an unreachable detector, the
+     * offline hold. It is never less than two polls with all their retries, so one
+     * missed poll cannot make a tile flicker.
+     */
+    get readingLimitMs() {
+        const twoPollsMs = 2 * this.refreshRateMs + settings_1.MAX_API_RETRY_ATTEMPTS * settings_1.DEFAULT_REQUEST_TIMEOUT_MS;
+        return Math.max(this.offlineHoldMs, settings_1.MIN_READING_LIMIT_MS, twoPollsMs);
+    }
     /** Restore an accessory from the Homebridge cache. */
     configureAccessory(accessory) {
+        (0, leak_sensor_1.refuseReadings)(this, accessory);
+        if (typeof accessory.context !== 'object' || accessory.context === null) {
+            // A damaged cache file. A throw here would stop Homebridge.
+            accessory.context = {};
+        }
         if (this.disabled) {
             this.log.debug(`Platform disabled by invalid config; cached accessory "${accessory.displayName}" will not be updated.`);
         }
+        if (accessory.context.leak === undefined) {
+            // No leak state was ever saved, so the last record decides, once. A later
+            // record of an unreachable detector says dry even when this one says wet,
+            // so anything but dry is saved as `null`, which is not known.
+            const record = accessory.context.device;
+            accessory.context.leak = record?.waterPresent === false ? false : null;
+        }
         this.accessories.push(accessory);
+        this.signals?.restore(this.accessoryKey(accessory), savedLeakState(accessory), accessory.context.lowBattery === true);
         // The cache holds the last state this plugin showed, so a placeholder
-        // record right after a restart can be held against it.
-        this.deviceHold.seed(accessory.context.device);
+        // record right after a restart can be held against it. After a longer gap
+        // nobody knows what happened in between, so that state is not used.
+        const { readAt } = accessory.context;
+        const ageMs = typeof readAt === 'number' ? Date.now() - readAt : -1;
+        if (ageMs >= 0 && ageMs < this.readingLimitMs) {
+            this.deviceHold.seed(accessory.context.device);
+        }
     }
     get offlineHoldMs() {
         const configured = this.config.options?.offlineHoldMinutes;
@@ -231,6 +291,9 @@ class ResideoPlatform {
         if (!this.client || this.stopped) {
             return;
         }
+        // Only the time between two lists in a row that both count is time spent missing.
+        const previousListAt = this.countedListAt;
+        this.countedListAt = undefined;
         try {
             const locations = await this.client.getLocations();
             // The await above can span a shutdown; if so, stop before wiring anything
@@ -238,6 +301,12 @@ class ResideoPlatform {
             if (this.stopped) {
                 return;
             }
+            // After a few empty or partial retries, keep looking but stop spamming
+            // per-attempt info/warn. A long Resideo outage would otherwise fill the
+            // Homebridge log; we still emit an occasional status line so quiet ≠ gave up.
+            const isQuiet = this.discoveryAttempt >= settings_1.EMPTY_DISCOVERY_QUIET_AFTER_ATTEMPTS;
+            const noticeLevel = isQuiet ? 'debug' : 'warn';
+            let unreadable = this.client.unreadableListEntries;
             const detectors = [];
             for (const location of locations) {
                 for (const device of location.devices ?? []) {
@@ -245,22 +314,20 @@ class ResideoPlatform {
                         continue;
                     }
                     // A detector with no deviceID cannot be mapped to a stable accessory:
-                    // registering it would produce an accessory that pruneCorruptAccessories
-                    // later deletes. Skip it and say so rather than churning HomeKit.
+                    // registering it would produce one that no later list can match. Skip it
+                    // and say so rather than churning HomeKit.
                     if (!(0, utils_1.hasUsableDeviceId)(device)) {
-                        this.log.warn(`Skipping a leak detector in location ${location.locationID} that Resideo `
-                            + 'reported without a deviceID; it cannot be mapped to a HomeKit accessory.');
+                        unreadable++;
+                        this.log[noticeLevel]('Skipping a leak detector that Resideo reported without a deviceID; '
+                            + 'it cannot be mapped to a HomeKit accessory.');
                         continue;
                     }
                     detectors.push({ ...this.deviceHold.apply(device), locationId: location.locationID });
                 }
             }
-            // After a few empty retries, keep looking but stop spamming per-attempt
-            // info/warn. A long Resideo outage would otherwise fill the Homebridge log;
-            // we still emit an occasional status line so quiet ≠ gave up.
-            const quietEmptyRetry = (detectors.length === 0
-                && this.discoveryAttempt >= settings_1.EMPTY_DISCOVERY_QUIET_AFTER_ATTEMPTS);
-            if (quietEmptyRetry) {
+            const discoveredIds = new Set(detectors.map(d => d.device.deviceID));
+            const quietEmptyRetry = detectors.length === 0 && isQuiet;
+            if (quietEmptyRetry || (isQuiet && this.missingAccessories(discoveredIds).length > 0)) {
                 this.log.debug(`Discovered ${detectors.length} water leak detector(s)`);
             }
             else {
@@ -289,11 +356,9 @@ class ResideoPlatform {
                     else {
                         this.log.warn(message);
                     }
-                    // Corrupt cache entries without a deviceID are still safe to drop.
-                    this.pruneCorruptAccessories();
                     this.restoreHandlersFromCache();
                     if (this.handlers.size > 0) {
-                        await this.runPollCycle();
+                        await this.runPollCycle(true);
                         this.startPolling();
                         this.startDiagnostics();
                     }
@@ -313,29 +378,38 @@ class ResideoPlatform {
                 return;
             }
             this.emptyDiscoveryActive = false;
-            for (const { device, locationId } of detectors) {
-                this.registerDevice(device, locationId);
+            for (const { device, locationId, isOfflineHeld } of detectors) {
+                this.registerDevice(device, locationId, isOfflineHeld ? 'held' : 'live');
             }
-            this.pruneCorruptAccessories();
-            const discoveredIds = new Set(detectors.map(d => d.device.deviceID));
-            const hasUnresolvedMissing = this.cachedDetectorIds().some(id => !discoveredIds.has(id));
-            // Never advance stale-removal confirmations or unregister while unstable
-            // (degraded health, open breaker, or empty-discovery mode).
-            if (this.canSafelyRemoveStaleDetectors()) {
-                this.reconcileMissingDetectors(discoveredIds);
+            const missing = this.missingAccessories(discoveredIds);
+            this.answeredSinceList.clear();
+            this.noteMissing(missing);
+            // Never advance stale-removal confirmations or unregister on a list that
+            // may hide a detector, or while unstable (degraded health, open breaker, or
+            // empty-discovery mode).
+            if (unreadable > 0) {
+                this.log[noticeLevel](`Resideo's device list has ${unreadable} entr${unreadable === 1 ? 'y' : 'ies'} that cannot be read; `
+                    + 'no detector is removed because of this list');
             }
-            else if (hasUnresolvedMissing) {
-                this.log.warn('Cloud list is missing cached detector(s) but the platform is unstable; '
+            else if (this.canSafelyRemoveStaleDetectors()) {
+                const now = performance.now();
+                this.reconcileMissingDetectors(missing, now - (previousListAt ?? now));
+                this.countedListAt = now;
+            }
+            else if (missing.length > 0) {
+                this.log[noticeLevel]('Cloud list is missing cached detector(s) but the platform is unstable; '
                     + 'not removing accessories yet');
             }
             // After stale-removal, so a detector removed in this pass is already gone
-            // and cannot block the clear. Omitted ids that are still published can.
+            // and cannot block a clear.
             this.recordDiscoverySignals(detectors);
             // Partial / unresolved lists keep polling what we have and re-discover
-            // until missing detectors are confirmed gone (or they reappear).
-            if (this.pendingRemovalCounts.size > 0 || hasUnresolvedMissing) {
-                this.discoveryAttempt = 0;
-                await this.runPollCycle();
+            // until missing detectors are confirmed gone (or they reappear). That can
+            // take a day, so the attempt count is kept and the backoff grows.
+            if (this.pendingRemovals.size > 0) {
+                // A detector that the list left out may still answer when asked directly.
+                this.restoreHandlersFromCache();
+                await this.runPollCycle(true);
                 this.startPolling();
                 this.startDiagnostics();
                 this.scheduleDiscoveryRetry();
@@ -362,31 +436,28 @@ class ResideoPlatform {
                 this.log.error('Discovery failed with a non-recoverable error; not retrying automatically.');
                 return;
             }
+            if (this.pendingRemovals.size > 0) {
+                // Normal polls skip the detectors that an earlier list left out, and no list may come for hours.
+                await this.runPollCycle(true);
+            }
             this.scheduleDiscoveryRetry();
         }
     }
     /**
      * Errors that retrying discovery cannot resolve, so we stop instead of
-     * looping the capped backoff forever and spamming the log. This covers bad
-     * credentials/re-link conditions ({@link AuthenticationError} and its
-     * {@link RefreshTokenInvalidError} subclass, {@link ConfigurationError}), a
-     * permissions problem ({@link ForbiddenError}), and any non-retryable HTTP
-     * response such as a 404 ({@link ApiResponseError} with `isRetryable === false`).
-     * Transient 5xx/network/timeout errors remain retryable. A one-off
-     * {@link ApiParseError} (e.g. HTML/WAF body) is also retried — permanent
-     * schema breaks will keep failing until the cloud recovers or the user
-     * intervenes, but will not leave the plugin inert after a single blip.
+     * looping the capped backoff forever and spamming the log. Only the token
+     * endpoint can say this: the refresh token is spent
+     * ({@link RefreshTokenInvalidError}), or the API key and secret are wrong
+     * ({@link ConfigurationError}). The user has to change the config and restart
+     * Homebridge for either.
+     *
+     * Every other answer can pass, so it is retried. A 401 for a token that
+     * Resideo has just issued, a 403, a 404 and an unparseable body are also what
+     * a gateway sends during an incident. Stopping on one would leave every
+     * detector dead until somebody restarted Homebridge.
      */
     isFatal(err) {
-        if (err instanceof errors_1.AuthenticationError
-            || err instanceof errors_1.ConfigurationError
-            || err instanceof errors_1.ForbiddenError) {
-            return true;
-        }
-        if (err instanceof errors_1.ApiResponseError) {
-            return !err.isRetryable;
-        }
-        return false;
+        return err instanceof errors_1.RefreshTokenInvalidError || err instanceof errors_1.ConfigurationError;
     }
     /**
      * Retry discovery with capped exponential backoff so a transient outage at
@@ -428,7 +499,7 @@ class ResideoPlatform {
         const waitSec = Math.round(settings_1.MAX_DISCOVERY_RETRY_MS / 1000);
         this.log.info(`Retrying discovery every ${waitSec}s (next message upon recovery)`);
     }
-    registerDevice(device, locationId) {
+    registerDevice(device, locationId, source = 'live') {
         const rawOptions = this.optionsForDevice(device.deviceID);
         // Drop out-of-range/non-numeric thresholds here so the device's own limit
         // (or the plugin default) is used, matching what validateConfig warns about.
@@ -441,6 +512,7 @@ class ResideoPlatform {
         const uuid = this.api.hap.uuid.generate(`${settings_1.UUID_PREFIX}${device.deviceID}`);
         this.locationByDevice.set(device.deviceID, locationId);
         let accessory = this.accessories.find(a => a.UUID === uuid);
+        const isRenamed = accessory !== undefined && accessory.displayName !== displayName;
         if (accessory) {
             accessory.context.device = device;
             // Persist locationId so a later empty-discovery outage can keep polling
@@ -456,16 +528,26 @@ class ResideoPlatform {
             accessory.context.locationId = locationId;
             this.api.registerPlatformAccessories(settings_1.PLUGIN_NAME, settings_1.PLATFORM_NAME, [accessory]);
             this.accessories.push(accessory);
+            // No open page can be its own, so it must not keep one open if it is offline from the start.
+            this.signals?.restore(device.deviceID, false);
             this.log.info(`Registered new water leak detector: ${displayName}`);
         }
-        const handler = new leak_sensor_1.LeakSensorAccessory(this, accessory, options, defaultFreezeThreshold);
-        this.handlers.set(device.deviceID, handler);
+        const existing = this.handlers.get(device.deviceID);
+        if (existing && !isRenamed) {
+            // A discovery retry. A new handler would forget which readings are current
+            // and log no transition for what this record changes.
+            existing.updateStatus(device, undefined, source);
+        }
+        else {
+            this.handlers.set(device.deviceID, new leak_sensor_1.LeakSensorAccessory(this, accessory, options, defaultFreezeThreshold, source));
+        }
         // One-line state summary at boot so the log shows each detector's condition,
         // not just the discovered count. Healthy devices read calmly; problems are
         // capitalized in the summary so they stand out (see describeDeviceState). Logged
         // once per device (the accessory establishes its baseline silently, so this is
         // the single startup state report) and never re-logged on a discovery retry.
-        if (!this.bootSummaryLogged.has(device.deviceID)) {
+        // A record from the cache is not the detector's condition, so it is not reported.
+        if (source !== 'cached' && !this.bootSummaryLogged.has(device.deviceID)) {
             this.bootSummaryLogged.add(device.deviceID);
             const summary = `${displayName}: ${(0, utils_1.describeDeviceState)(device, options, defaultFreezeThreshold)}`;
             // A leak or active alarm at startup is an actionable condition, so surface it
@@ -494,8 +576,42 @@ class ResideoPlatform {
         return ids;
     }
     /**
-     * Re-wire handlers from Homebridge cache when discovery returns empty but
-     * accessories still carry a device + locationId from a prior successful pass.
+     * Cached accessories that neither a list of these detectors nor their own
+     * endpoint accounts for. One with no saved deviceID counts as missing: a list
+     * that includes its detector repairs it, because {@link registerDevice} finds
+     * it by UUID.
+     */
+    missingAccessories(discoveredIds) {
+        return this.accessories.filter((accessory) => {
+            const key = this.accessoryKey(accessory);
+            return !discoveredIds.has(key) && !this.answeredSinceList.has(key);
+        });
+    }
+    /** The deviceID of an accessory's detector, or its UUID when the saved record has none. */
+    accessoryKey(accessory) {
+        return accessory.context.device?.deviceID || accessory.UUID;
+    }
+    /** Record which accessories are missing now, and start over for every one that is not. */
+    noteMissing(missing) {
+        const missingKeys = new Set(missing.map(accessory => this.accessoryKey(accessory)));
+        for (const key of this.pendingRemovals.keys()) {
+            if (!missingKeys.has(key)) {
+                this.pendingRemovals.delete(key);
+            }
+        }
+        for (const key of missingKeys) {
+            this.pendingRemovals.set(key, this.pendingRemovals.get(key) ?? 0);
+        }
+        for (const accessory of this.accessories) {
+            if (accessory.context.missingMs !== undefined && !missing.includes(accessory)) {
+                delete accessory.context.missingMs;
+                this.saveAccessory(accessory);
+            }
+        }
+    }
+    /**
+     * Re-wire handlers from Homebridge cache for the accessories that a list left
+     * out, when they still carry a device + locationId from a prior successful pass.
      */
     restoreHandlersFromCache() {
         for (const accessory of this.accessories) {
@@ -507,20 +623,15 @@ class ResideoPlatform {
             if (this.handlers.has(device.deviceID)) {
                 continue;
             }
-            this.registerDevice(device, locationId);
+            this.registerDevice(device, locationId, 'cached');
         }
-    }
-    /** Drop corrupt cache entries that have no deviceID; leave real detectors alone. */
-    pruneCorruptAccessories() {
-        this.unregisterAccessories(this.accessories.filter((accessory) => {
-            const id = accessory.context.device?.deviceID;
-            return id === undefined || id === '';
-        }));
     }
     /**
      * Stale removal is allowed only when the platform looks stable: circuit breaker
      * closed, not in empty-discovery retry, and diagnostics health is not degraded
-     * (API failures / token issues / polling stalled / empty discovery).
+     * (token issues / polling stalled / empty discovery). The API error rate does
+     * not count: a detector that is gone fails every request, and its own errors
+     * must not keep it.
      */
     canSafelyRemoveStaleDetectors() {
         if (this.emptyDiscoveryActive) {
@@ -531,8 +642,8 @@ class ResideoPlatform {
             return false;
         }
         if (this.diagnostics) {
-            const { health } = this.diagnostics.rollup(this.buildDiagnosticsReaders());
-            if (health === 'degraded') {
+            const { reasons } = this.diagnostics.rollup(this.buildDiagnosticsReaders());
+            if (reasons.some(reason => reason !== 'apiErrorRateHigh')) {
                 return false;
             }
         }
@@ -540,45 +651,40 @@ class ResideoPlatform {
     }
     /**
      * Track detectors missing from a non-empty discovery and only unregister after
-     * {@link STALE_REMOVAL_CONFIRMATIONS} consecutive omissions. A single partial
-     * cloud list must not wipe accessories. Caller must ensure
-     * {@link canSafelyRemoveStaleDetectors} is true.
+     * {@link STALE_REMOVAL_CONFIRMATIONS} omissions in this run and
+     * {@link STALE_REMOVAL_MIN_MS} spent missing in all. A partial cloud list must
+     * not wipe accessories, even when Resideo repeats it for hours. `elapsedMs` is
+     * the time since the previous list, or 0 when that one does not count. Caller
+     * must ensure {@link canSafelyRemoveStaleDetectors} is true.
      */
-    reconcileMissingDetectors(discoveredIds) {
-        if (!this.canSafelyRemoveStaleDetectors()) {
-            return;
-        }
-        for (const id of discoveredIds) {
-            this.pendingRemovalCounts.delete(id);
-        }
+    reconcileMissingDetectors(missing, elapsedMs) {
         const confirmed = [];
-        for (const accessory of this.accessories) {
-            const id = accessory.context.device?.deviceID;
-            if (id === undefined || id === '' || discoveredIds.has(id)) {
-                continue;
-            }
-            const count = (this.pendingRemovalCounts.get(id) ?? 0) + 1;
-            this.pendingRemovalCounts.set(id, count);
-            if (count >= settings_1.STALE_REMOVAL_CONFIRMATIONS) {
+        for (const accessory of missing) {
+            const key = this.accessoryKey(accessory);
+            const count = (this.pendingRemovals.get(key) ?? 0) + 1;
+            this.pendingRemovals.set(key, count);
+            const saved = savedMissingMs(accessory);
+            const missingMs = saved === undefined ? 0 : Math.min(saved + elapsedMs, settings_1.STALE_REMOVAL_MIN_MS);
+            accessory.context.missingMs = missingMs;
+            if (count >= settings_1.STALE_REMOVAL_CONFIRMATIONS && missingMs >= settings_1.STALE_REMOVAL_MIN_MS) {
                 confirmed.push(accessory);
                 continue;
             }
-            this.log.warn(`Detector ${accessory.displayName} missing from cloud `
-                + `(${count}/${settings_1.STALE_REMOVAL_CONFIRMATIONS}); not removing yet`);
+            const message = `Detector ${accessory.displayName} missing from cloud; not removing yet`;
+            if (count === 1) {
+                this.log.warn(`${message} (it is removed after ${settings_1.STALE_REMOVAL_MIN_MS / 3_600_000} hours missing)`);
+            }
+            else {
+                this.log.debug(message);
+            }
         }
         // Re-check immediately before unregister in case health flipped mid-loop.
         if (confirmed.length > 0 && this.canSafelyRemoveStaleDetectors()) {
             this.unregisterAccessories(confirmed);
         }
         else if (confirmed.length > 0) {
+            // The counts stay, so the next stable list removes them.
             this.log.warn(`Deferring removal of ${confirmed.length} detector(s); platform became unstable`);
-            for (const accessory of confirmed) {
-                const id = accessory.context.device?.deviceID;
-                if (id) {
-                    // Hold at the confirmation threshold without removing.
-                    this.pendingRemovalCounts.set(id, settings_1.STALE_REMOVAL_CONFIRMATIONS);
-                }
-            }
         }
     }
     unregisterAccessories(stale) {
@@ -587,6 +693,7 @@ class ResideoPlatform {
         }
         this.api.unregisterPlatformAccessories(settings_1.PLUGIN_NAME, settings_1.PLATFORM_NAME, stale);
         for (const accessory of stale) {
+            this.pendingRemovals.delete(this.accessoryKey(accessory));
             const index = this.accessories.indexOf(accessory);
             if (index !== -1) {
                 this.accessories.splice(index, 1);
@@ -599,7 +706,6 @@ class ResideoPlatform {
             if (deviceID) {
                 this.handlers.delete(deviceID);
                 this.locationByDevice.delete(deviceID);
-                this.pendingRemovalCounts.delete(deviceID);
                 this.deviceHold.release(deviceID);
                 // Forget the boot-summary marker so a detector that later returns to the
                 // account is reported again rather than being silently re-added.
@@ -625,8 +731,11 @@ class ResideoPlatform {
         return undefined;
     }
     optionsForDevice(deviceID) {
-        const override = this.config.options?.devices?.find(d => d.deviceID === deviceID);
-        return override ?? { deviceID };
+        // Hand-edited JSON can hold anything here, and one bad entry must not stop
+        // every detector from being discovered.
+        const devices = this.config.options?.devices;
+        const entries = Array.isArray(devices) ? devices : [];
+        return entries.find(entry => entry?.deviceID === deviceID) ?? { deviceID };
     }
     startPolling() {
         if (this.stopped) {
@@ -639,8 +748,14 @@ class ResideoPlatform {
             void this.runPollCycle();
         }, this.refreshRateMs);
     }
-    /** Run one poll cycle, skipping if a previous cycle is still in flight. */
-    async runPollCycle() {
+    /**
+     * Run one poll cycle, skipping if a previous cycle is still in flight.
+     *
+     * `includeMissing` also asks for the detectors that the list left out. Only the
+     * cycle after a discovery attempt does that: one that is gone fails every time,
+     * and failures at every tick could open the circuit breaker for the others.
+     */
+    async runPollCycle(includeMissing = false) {
         if (this.stopped) {
             return;
         }
@@ -650,11 +765,11 @@ class ResideoPlatform {
         }
         const inherit = this.signalsInherit;
         this.signalsInherit = false;
-        this.signals?.beginPoll(inherit);
+        this.signals?.beginPoll();
         this.isPolling = true;
         const cycleStart = Date.now();
         try {
-            const result = await this.pollAll();
+            const result = await this.pollAll(includeMissing);
             this.diagnostics?.pollCycle(result.ok, result.failed, Date.now() - cycleStart);
             if (!this.stopped) {
                 this.finishSignalCycle(result, inherit);
@@ -668,14 +783,14 @@ class ResideoPlatform {
      * Poll every device with bounded concurrency so cycle time stays bounded.
      * Returns per-cycle success/failure counts for diagnostics.
      */
-    async pollAll() {
+    async pollAll(includeMissing) {
         if (!this.client) {
             return { ok: 0, failed: 0, sawBody: false };
         }
         // Snapshot the device IDs that currently have a known location. Each worker
         // re-checks per device below, since pruning/discovery can mutate the maps
         // while a cycle is in flight.
-        const deviceIds = [...this.handlers.keys()].filter(id => this.locationByDevice.has(id));
+        const deviceIds = [...this.handlers.keys()].filter(id => this.locationByDevice.has(id) && (includeMissing || !this.pendingRemovals.has(id)));
         const workerCount = Math.min(settings_1.POLL_DEVICE_CONCURRENCY, deviceIds.length);
         if (workerCount === 0) {
             return { ok: 0, failed: 0, sawBody: false };
@@ -708,13 +823,22 @@ class ResideoPlatform {
                     if (this.stopped) {
                         return;
                     }
+                    // It answers, so it is not gone, whatever the list says.
+                    this.answeredSinceList.add(deviceID);
+                    this.pendingRemovals.delete(deviceID);
                     const { device, isOfflineHeld } = this.deviceHold.apply(body);
-                    handler.updateStatus(device, Date.now() - startedAt);
+                    handler.updateStatus(device, Date.now() - startedAt, isOfflineHeld ? 'held' : 'live');
                     this.signals?.observe(device, isOfflineHeld);
                     sawBody = true;
                     ok++;
                 }
                 catch (err) {
+                    if (this.pendingRemovals.has(deviceID)) {
+                        // The list left it out, so a refusal is about this detector. It says
+                        // nothing about the sign-in or about how well Resideo is working.
+                        this.log.debug(`No answer for ${handler.displayName}, which is missing from cloud: ${(0, utils_1.sanitizeError)(err)}`);
+                        continue;
+                    }
                     // Preserve HomeKit state on API failure. Transient / open-breaker
                     // misses stay at debug (myleviton pattern); circuit-breaker transitions
                     // are the operator-visible outage signal. Auth/config failures still
@@ -743,11 +867,6 @@ class ResideoPlatform {
     /**
      * Record the detectors a non-empty locations list just returned.
      *
-     * Coverage starts over, so an id omitted from this list (including one
-     * waiting out stale-removal) cannot stay covered by the previous poll.
-     * The following poll inherits this coverage: a GET that then throws still
-     * counts as the body this list already supplied.
-     *
      * Auth stays as it was. The poll that follows this list clears it only
      * when that poll does not itself see a stopped sign-in. A list that arrives
      * while a poll is running can raise, and cannot replace a true reading or
@@ -765,7 +884,7 @@ class ResideoPlatform {
             this.signalsReachedDuringPoll = true;
             return;
         }
-        this.signals.beginPoll(false);
+        this.signals.beginPoll();
         for (const { device, isOfflineHeld } of detectors) {
             this.signals.observe(device, isOfflineHeld);
         }
@@ -791,18 +910,16 @@ class ResideoPlatform {
         this.signals.noteOutage();
     }
     /**
-     * Detector ids still represented in HomeKit.
+     * Accessories that decide whether a page can clear.
      *
-     * Handlers are the ones being polled. Cached accessories that are pending
-     * stale-removal are still published, so an omitted id blocks a clear until
-     * it is removed or a later read covers it.
+     * One that waits for removal and was last known dry is left out: no open leak
+     * page is its own, and it may never be read again. Any other one stays, so a
+     * leak that nobody has seen end keeps its page until the accessory is removed.
      */
     publishedDetectorIds() {
-        const ids = new Set(this.handlers.keys());
-        for (const id of this.cachedDetectorIds()) {
-            ids.add(id);
-        }
-        return [...ids];
+        return this.accessories
+            .filter(accessory => savedLeakState(accessory) !== false || !this.pendingRemovals.has(this.accessoryKey(accessory)))
+            .map(accessory => this.accessoryKey(accessory));
     }
     handleError(context, err) {
         if (err instanceof errors_1.RefreshTokenInvalidError) {

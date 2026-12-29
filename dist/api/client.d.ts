@@ -70,6 +70,11 @@ export declare class ResideoApiClient {
     private readonly onRetry?;
     private readonly onCircuitOpen?;
     private readonly circuitBreaker;
+    /**
+     * Entries of the last locations list that could not be read. A detector that
+     * the list seems to leave out can be behind one of them.
+     */
+    unreadableListEntries: number;
     constructor(options: ApiClientOptions);
     /** GET all locations (with their embedded devices) for the authenticated user. */
     getLocations(): Promise<ResideoLocation[]>;

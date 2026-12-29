@@ -102,6 +102,14 @@ export const MAX_DISCOVERY_RETRY_MS = 5 * 60_000
 export const STALE_REMOVAL_CONFIRMATIONS = 3
 
 /**
+ * How long a detector must stay missing from Resideo's list before it is
+ * unregistered. The confirmations above arrive within a minute of startup, and
+ * one Resideo incident can return the same partial list for hours. Removing an
+ * accessory costs the user its room and automations, so waiting a day is cheap.
+ */
+export const STALE_REMOVAL_MIN_MS = 24 * 60 * 60_000
+
+/**
  * After this many empty-discovery attempts, per-attempt notices move to debug.
  * A single info line is logged at that transition so quiet does not look like
  * the plugin gave up; the next info line is when detectors return.
@@ -137,6 +145,21 @@ export const DEFAULT_OFFLINE_HOLD_MIN = 10
 
 /** Upper bound on `offlineHoldMinutes`, so a real outage is never hidden for long. */
 export const MAX_OFFLINE_HOLD_MIN = 60
+
+/**
+ * Shortest time HomeKit keeps a reading that Resideo has stopped confirming,
+ * before it shows No Response. This is also how long the cloud-offline signal
+ * waits before it says that the state in HomeKit may be stale.
+ */
+export const MIN_READING_LIMIT_MS = 5 * 60_000
+
+/**
+ * Age at which a detector's last check-in means its data is old. Detectors
+ * upload one to three times a day, so this is at least one missed upload for
+ * the slowest setting. The second day is slack: Resideo's timestamps name no
+ * time zone, so an age can be up to half a day out.
+ */
+export const MAX_CHECK_IN_AGE_MS = 48 * 60 * 60_000
 
 /**
  * Minimum allowed diagnostics interval (seconds). Below this the health report

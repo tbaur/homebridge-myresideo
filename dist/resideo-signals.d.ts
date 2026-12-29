@@ -24,8 +24,8 @@ export declare const CLOUD_OFFLINE_GRACE_MS: number;
 export declare const LEAK_SUMMARY = "A water leak detector is wet.";
 export declare const DETECTOR_OFFLINE_SUMMARY = "A water leak detector is offline.";
 export declare const LOW_BATTERY_SUMMARY = "A water leak detector battery is low.";
-export declare const AUTH_REJECTED_SUMMARY = "Resideo rejected the account link. This plugin has stopped until the account is linked again in Homebridge.";
-export declare const AUTH_FORBIDDEN_SUMMARY = "Resideo refused access for this developer app. This plugin has stopped until that app is allowed to see the detectors.";
+export declare const AUTH_REJECTED_SUMMARY = "Resideo rejected the account link. Leaks may not be reported. If this page stays open, link the account again in Homebridge.";
+export declare const AUTH_FORBIDDEN_SUMMARY = "Resideo refused access for this developer app. Leaks may not be reported. If this page stays open, allow the app to see the detectors.";
 export declare const AUTH_CREDENTIALS_SUMMARY = "Resideo rejected the API credentials. This plugin has stopped until the Consumer Key and Secret are corrected in Homebridge.";
 export declare const CLOUD_OFFLINE_SUMMARY = "Homebridge has not reached Resideo for 5 minutes. Leak detector state in HomeKit may be stale.";
 export declare const CLOUD_DEGRADED_SUMMARY = "Resideo reports every water leak detector offline. This is most likely a Resideo cloud problem.";
@@ -52,10 +52,11 @@ export declare function signalFailureFrom(error: unknown): SignInFailure | undef
  *
  * A body that says leak or low battery pages immediately. Offline pages when
  * settle runs. If every published detector is offline, that is a cloud problem
- * and pages cloud-offline instead of detector-offline. A clear
- * is written only when every detector still published has a body in the
- * current coverage set. An empty cloud list and a thrown read are not a
- * clear. Shutdown closes the writer and leaves every row as it was.
+ * and pages cloud-offline instead of detector-offline. A clear is written only
+ * when every detector still published is known not to have the condition. A
+ * detector that was not read keeps its last reading, and one that was never read
+ * is not known. An empty cloud list and a thrown read are therefore not a clear.
+ * Shutdown closes the writer and leaves every row as it was.
  */
 export declare class ResideoSignals {
     #private;
@@ -67,6 +68,14 @@ export declare class ResideoSignals {
      * under way at launch still pages. Later failures do not push this timer out.
      */
     start(): void;
+    /**
+     * Take over the state that was saved for a detector before a restart.
+     *
+     * Does not write. A page that is open for it then stays open until a record
+     * says that the condition is over. `undefined` means that the leak state is
+     * not known, which also keeps a page open. A battery page is not worth that.
+     */
+    restore(deviceId: string, leak: boolean | undefined, lowBattery?: boolean): void;
     /**
      * Record one detector body that just arrived.
      *
@@ -80,33 +89,23 @@ export declare class ResideoSignals {
     /**
      * Store a body that arrived while a poll is already in flight.
      *
-     * A true flag is stored, and leak or low battery is written. A false flag
-     * does not replace a true one, and this does not mark the detector covered,
-     * so the in-flight poll can still refuse a clear.
+     * A true flag is stored, and leak or low battery is written. Anything else
+     * leaves the last reading as it was, so the in-flight poll decides on a clear.
      */
     raiseOnly(device: WaterLeakDetector, isOfflineHeld?: boolean): void;
+    /** Start a poll. It has not seen a stopped sign-in yet. */
+    beginPoll(): void;
     /**
-     * Start a poll.
-     *
-     * inherit keeps coverage from the locations list that just ran, so a GET
-     * that throws still counts as the body that list already supplied. A later
-     * poll does not inherit: a detector that was not read this cycle blocks the clear.
-     */
-    beginPoll(inherit: boolean): void;
-    /**
-     * Write clears once every published detector has a body in coverage.
-     *
-     * Drops readings for detectors that are no longer published, then recomputes
-     * the house OR. An id still published but not covered blocks the clear.
-     * Zero published detectors is a real clear: the last one was removed, which
-     * is not an empty cloud list.
+     * Raise or clear each house signal from what is known about every published
+     * detector. Zero published detectors is a real clear: the last one was
+     * removed, which is not an empty cloud list.
      */
     settle(publishedIds: readonly string[]): void;
     /**
      * Drop one detector that left HomeKit and recompute.
      *
      * The remaining detectors keep their readings. A removed wet detector
-     * clears the house leak once the others are covered.
+     * clears the house leak once the others are known to be dry.
      */
     release(deviceId: string, publishedIds: readonly string[]): void;
     /**

@@ -34,7 +34,8 @@ class DeviceHold {
     #holdMs;
     #now;
     #entries = new Map();
-    constructor(holdMs, now = Date.now) {
+    /** The clock is monotonic, so a host whose clock is set right cannot end a hold early or keep one. */
+    constructor(holdMs, now = () => performance.now()) {
         this.#holdMs = holdMs;
         this.#now = now;
     }
@@ -58,6 +59,9 @@ class DeviceHold {
             entry.unreachableSince = undefined;
             return { device: raw, isOfflineHeld: false };
         }
+        if (entry.trusted && raw.waterPresent === true) {
+            entry.trusted = { ...entry.trusted, waterPresent: true };
+        }
         const now = this.#now();
         entry.unreachableSince ??= now;
         const reported = withoutPlaceholderBattery(raw);
@@ -67,12 +71,7 @@ class DeviceHold {
         if (!entry.trusted) {
             return { device: reported, isOfflineHeld: true };
         }
-        // A placeholder says dry whether or not the detector is wet, so it can
-        // raise a leak but must not clear one.
-        return {
-            device: { ...entry.trusted, waterPresent: entry.trusted.waterPresent || raw.waterPresent },
-            isOfflineHeld: true,
-        };
+        return { device: entry.trusted, isOfflineHeld: true };
     }
     /** Forget a detector that left HomeKit. */
     release(deviceId) {

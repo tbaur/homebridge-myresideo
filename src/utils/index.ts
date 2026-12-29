@@ -9,6 +9,7 @@
 
 export {
   isLeakDetected,
+  knownLeakState,
   isLowBattery,
   resolveFreezeThreshold,
   isFreezing,

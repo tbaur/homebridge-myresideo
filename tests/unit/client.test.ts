@@ -533,3 +533,45 @@ describe('ResideoApiClient', () => {
     })
   })
 })
+
+describe('ResideoApiClient error text and list parsing', () => {
+  it('leaves the device ID and the API key out of a parse error', async () => {
+    const { client } = makeClient(async () => ({ status: 200, body: '<html>' }))
+
+    const error = await client.getWaterLeakDetector('SERIAL-0001', 1).catch((err: unknown) => err)
+    expect(error).toBeInstanceOf(ApiParseError)
+    expect((error as Error).message).toContain('/v2/devices/waterLeakDetectors')
+    expect((error as Error).message).not.toContain('SERIAL-0001')
+    expect((error as Error).message).not.toContain('my-api-key')
+  })
+
+  it('skips unreadable entries in the locations list instead of losing the whole list', async () => {
+    const detector = { deviceID: 'SERIAL-0001', deviceClass: 'LeakDetector' }
+    const body = JSON.stringify([
+      null,
+      'oops',
+      { locationID: 1, devices: null },
+      { locationID: 2, devices: { deviceID: 'SERIAL-0002' } },
+      { locationID: 3, devices: [null, detector] },
+    ])
+    const { client } = makeClient(async () => ({ status: 200, body }))
+
+    await expect(client.getLocations()).resolves.toEqual([
+      { locationID: 1, devices: [] },
+      { locationID: 2, devices: [] },
+      { locationID: 3, devices: [detector] },
+    ])
+    // The two bad locations, the two bad device lists, and the null device.
+    expect(client.unreadableListEntries).toBe(5)
+  })
+
+  it('counts the unreadable entries of the last locations list only', async () => {
+    const bodies = [[null], [{ locationID: 1, devices: [] }, { locationID: 2 }]]
+    const { client } = makeClient(async () => ({ status: 200, body: JSON.stringify(bodies.shift()) }))
+
+    await client.getLocations()
+    expect(client.unreadableListEntries).toBe(1)
+    await client.getLocations()
+    expect(client.unreadableListEntries).toBe(0)
+  })
+})

@@ -60,6 +60,7 @@ Notes:
 - `expires_in` is returned **as a string** (~`1799` seconds / ~30 min).
 - The refresh token **rotates** — a new `refresh_token` may be returned and must be persisted, or the next refresh fails.
 - An expired/invalid refresh token returns **`400 invalid_grant`** → the user must re-link their account.
+- Any other failure of this endpoint, apart from a `400` and rejected API credentials (`401`), says nothing about the refresh token, so the plugin retries it.
 
 ## Locations
 
@@ -93,7 +94,8 @@ Authorization: Bearer {accessToken}
 | `currentSensorReadings.humidity` | number | Percentage. |
 | `batteryRemaining` | integer | Battery percent. |
 | `hasDeviceCheckedIn` | boolean | Recently checked in. |
-| `isDeviceOffline` / `isAlive` | boolean | Connectivity. `StatusActive` is the AND of `isAlive !== false`, `isDeviceOffline !== true`, and `hasDeviceCheckedIn !== false`. |
+| `isDeviceOffline` / `isAlive` | boolean | Connectivity. `StatusActive` is the AND of `isAlive !== false`, `isDeviceOffline !== true`, `hasDeviceCheckedIn !== false`, and a `lastCheckin` less than 48 hours old. |
+| `lastCheckin` | string | When the detector last uploaded. The timestamp names no time zone, so the plugin reads it as UTC and allows for the difference. A missing value is not treated as old. |
 | `currentAlarms[]` | array | Active alarms; empty on healthy devices. Each entry is `{ "type": string, "created": ISO-timestamp }` per the published docs, with `type` values such as `HighTemperature`, `HighHumidity`, and `DeviceOffline`. The plugin surfaces any non-empty array (and an offline device) as a HomeKit `StatusFault`. |
 | `deviceSettings.temp.low.limit` | number | Configured low-temp alert limit (Celsius) — used as the default freeze threshold. |
 

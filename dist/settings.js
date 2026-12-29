@@ -8,7 +8,7 @@
  * @fileoverview Plugin-wide constants and Resideo / Honeywell Home API endpoints.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_FREEZE_THRESHOLD_C = exports.TOKEN_REFRESH_FAILURE_COOLDOWN_MS = exports.MAX_DIAGNOSTICS_INTERVAL_SEC = exports.MIN_DIAGNOSTICS_INTERVAL_SEC = exports.MAX_OFFLINE_HOLD_MIN = exports.DEFAULT_OFFLINE_HOLD_MIN = exports.LOW_BATTERY_THRESHOLD = exports.MIN_TOKEN_LIFETIME_MS = exports.DEFAULT_TOKEN_TTL_SEC = exports.TOKEN_REFRESH_BUFFER_MS = exports.EMPTY_DISCOVERY_QUIET_AFTER_ATTEMPTS = exports.STALE_REMOVAL_CONFIRMATIONS = exports.MAX_DISCOVERY_RETRY_MS = exports.INITIAL_DISCOVERY_RETRY_MS = exports.POLL_DEVICE_CONCURRENCY = exports.MAX_RESPONSE_BODY_BYTES = exports.MAX_RETRY_AFTER_MS = exports.MAX_API_RETRY_ATTEMPTS = exports.MAX_TOKEN_REFRESH_ATTEMPTS = exports.DEFAULT_REQUEST_TIMEOUT_MS = exports.MAX_REFRESH_RATE_SEC = exports.MIN_REFRESH_RATE_SEC = exports.DEFAULT_REFRESH_RATE_SEC = exports.LEAK_DETECTOR_DEVICE_CLASS = exports.WATER_LEAK_DETECTOR_TYPE = exports.DEVICES_URL = exports.LOCATIONS_URL = exports.TOKEN_URL = exports.AUTHORIZE_URL = exports.API_BASE_URL = exports.UUID_PREFIX = exports.PLATFORM_NAME = exports.PLUGIN_NAME = void 0;
+exports.DEFAULT_FREEZE_THRESHOLD_C = exports.TOKEN_REFRESH_FAILURE_COOLDOWN_MS = exports.MAX_DIAGNOSTICS_INTERVAL_SEC = exports.MIN_DIAGNOSTICS_INTERVAL_SEC = exports.MAX_CHECK_IN_AGE_MS = exports.MIN_READING_LIMIT_MS = exports.MAX_OFFLINE_HOLD_MIN = exports.DEFAULT_OFFLINE_HOLD_MIN = exports.LOW_BATTERY_THRESHOLD = exports.MIN_TOKEN_LIFETIME_MS = exports.DEFAULT_TOKEN_TTL_SEC = exports.TOKEN_REFRESH_BUFFER_MS = exports.EMPTY_DISCOVERY_QUIET_AFTER_ATTEMPTS = exports.STALE_REMOVAL_MIN_MS = exports.STALE_REMOVAL_CONFIRMATIONS = exports.MAX_DISCOVERY_RETRY_MS = exports.INITIAL_DISCOVERY_RETRY_MS = exports.POLL_DEVICE_CONCURRENCY = exports.MAX_RESPONSE_BODY_BYTES = exports.MAX_RETRY_AFTER_MS = exports.MAX_API_RETRY_ATTEMPTS = exports.MAX_TOKEN_REFRESH_ATTEMPTS = exports.DEFAULT_REQUEST_TIMEOUT_MS = exports.MAX_REFRESH_RATE_SEC = exports.MIN_REFRESH_RATE_SEC = exports.DEFAULT_REFRESH_RATE_SEC = exports.LEAK_DETECTOR_DEVICE_CLASS = exports.WATER_LEAK_DETECTOR_TYPE = exports.DEVICES_URL = exports.LOCATIONS_URL = exports.TOKEN_URL = exports.AUTHORIZE_URL = exports.API_BASE_URL = exports.UUID_PREFIX = exports.PLATFORM_NAME = exports.PLUGIN_NAME = void 0;
 /** Name used to register the plugin with Homebridge (must match package.json name). */
 exports.PLUGIN_NAME = 'homebridge-myresideo';
 /** Platform identifier referenced in the user's Homebridge config. */
@@ -82,6 +82,13 @@ exports.MAX_DISCOVERY_RETRY_MS = 5 * 60_000;
  */
 exports.STALE_REMOVAL_CONFIRMATIONS = 3;
 /**
+ * How long a detector must stay missing from Resideo's list before it is
+ * unregistered. The confirmations above arrive within a minute of startup, and
+ * one Resideo incident can return the same partial list for hours. Removing an
+ * accessory costs the user its room and automations, so waiting a day is cheap.
+ */
+exports.STALE_REMOVAL_MIN_MS = 24 * 60 * 60_000;
+/**
  * After this many empty-discovery attempts, per-attempt notices move to debug.
  * A single info line is logged at that transition so quiet does not look like
  * the plugin gave up; the next info line is when detectors return.
@@ -111,6 +118,19 @@ exports.LOW_BATTERY_THRESHOLD = 15;
 exports.DEFAULT_OFFLINE_HOLD_MIN = 10;
 /** Upper bound on `offlineHoldMinutes`, so a real outage is never hidden for long. */
 exports.MAX_OFFLINE_HOLD_MIN = 60;
+/**
+ * Shortest time HomeKit keeps a reading that Resideo has stopped confirming,
+ * before it shows No Response. This is also how long the cloud-offline signal
+ * waits before it says that the state in HomeKit may be stale.
+ */
+exports.MIN_READING_LIMIT_MS = 5 * 60_000;
+/**
+ * Age at which a detector's last check-in means its data is old. Detectors
+ * upload one to three times a day, so this is at least one missed upload for
+ * the slowest setting. The second day is slack: Resideo's timestamps name no
+ * time zone, so an age can be up to half a day out.
+ */
+exports.MAX_CHECK_IN_AGE_MS = 48 * 60 * 60_000;
 /**
  * Minimum allowed diagnostics interval (seconds). Below this the health report
  * would spam the log without adding signal; a sub-minimum value is clamped up.

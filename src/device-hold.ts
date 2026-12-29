@@ -29,9 +29,12 @@ export interface HeldDevice {
 }
 
 interface HoldEntry {
-  /** Last record that said the detector was reachable. */
+  /**
+   * Last record that said the detector was reachable. It is marked wet when an
+   * unreachable record says so, because only a reachable one can end a leak.
+   */
   trusted?: WaterLeakDetector
-  /** Epoch ms of the first unreachable report in the current run. */
+  /** When the first unreachable report in the current run arrived. */
   unreachableSince?: number
 }
 
@@ -53,7 +56,8 @@ export class DeviceHold {
   readonly #now: () => number
   readonly #entries = new Map<string, HoldEntry>()
 
-  constructor(holdMs: number, now: () => number = Date.now) {
+  /** The clock is monotonic, so a host whose clock is set right cannot end a hold early or keep one. */
+  constructor(holdMs: number, now: () => number = () => performance.now()) {
     this.#holdMs = holdMs
     this.#now = now
   }
@@ -81,6 +85,9 @@ export class DeviceHold {
       return { device: raw, isOfflineHeld: false }
     }
 
+    if (entry.trusted && raw.waterPresent === true) {
+      entry.trusted = { ...entry.trusted, waterPresent: true }
+    }
     const now = this.#now()
     entry.unreachableSince ??= now
     const reported = withoutPlaceholderBattery(raw)
@@ -90,12 +97,7 @@ export class DeviceHold {
     if (!entry.trusted) {
       return { device: reported, isOfflineHeld: true }
     }
-    // A placeholder says dry whether or not the detector is wet, so it can
-    // raise a leak but must not clear one.
-    return {
-      device: { ...entry.trusted, waterPresent: entry.trusted.waterPresent || raw.waterPresent },
-      isOfflineHeld: true,
-    }
+    return { device: entry.trusted, isOfflineHeld: true }
   }
 
   /** Forget a detector that left HomeKit. */

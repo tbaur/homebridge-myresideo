@@ -47,6 +47,11 @@ class ResideoApiClient {
     onRetry;
     onCircuitOpen;
     circuitBreaker;
+    /**
+     * Entries of the last locations list that could not be read. A detector that
+     * the list seems to leave out can be behind one of them.
+     */
+    unreadableListEntries = 0;
     constructor(options) {
         this.tokenManager = options.tokenManager;
         this.apikey = options.apikey;
@@ -73,7 +78,21 @@ class ResideoApiClient {
             if (!Array.isArray(parsed)) {
                 throw new errors_1.ApiParseError('Locations response was not an array; the API returned an unexpected payload.');
             }
-            return parsed;
+            // One unreadable entry must not cost the user every other detector.
+            const readable = parsed.filter(isLocation);
+            let unreadable = parsed.length - readable.length;
+            const locations = readable.map((location) => {
+                const { devices = [] } = location;
+                if (!Array.isArray(devices)) {
+                    unreadable++;
+                    return { ...location, devices: [] };
+                }
+                const readableDevices = devices.filter(isObject);
+                unreadable += devices.length - readableDevices.length;
+                return { ...location, devices: readableDevices };
+            });
+            this.unreadableListEntries = unreadable;
+            return locations;
         });
     }
     /** GET a single water leak detector's current status. */
@@ -269,10 +288,16 @@ function assertWaterLeakDetector(parsed) {
     }
     return device;
 }
-/** Path-only URL description for error messages (never includes query/secrets). */
+function isObject(value) {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function isLocation(value) {
+    return isObject(value);
+}
+/** URL path for error messages. Leaves out the query, which holds the API key, and the device ID. */
 function describeUrl(url) {
     try {
-        return new URL(url).pathname;
+        return new URL(url).pathname.replace(new RegExp(`(/${settings_1.WATER_LEAK_DETECTOR_TYPE})/.*$`), '$1');
     }
     catch {
         return 'API';

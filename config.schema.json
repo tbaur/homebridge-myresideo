@@ -69,7 +69,7 @@
             "x-schema-form": {
               "type": "number"
             },
-            "description": "How long a detector must stay unreachable before HomeKit and PagerDuty show it offline. Resideo's cloud sometimes reports every detector offline for a few minutes when nothing is wrong. During the hold the last known state is kept, and leaks still report at once. 0 turns the hold off."
+            "description": "How long a detector must stay unreachable before HomeKit and PagerDuty show it offline. Resideo's cloud sometimes reports every detector offline for a few minutes when nothing is wrong. During the hold the last known state is kept, and leaks still report at once. After it, HomeKit shows No Response. The same time applies when Resideo stops answering, with a minimum of about 5 minutes. 0 turns the hold off."
           },
           "diagnosticsInterval": {
             "title": "Diagnostics Interval (seconds)",

@@ -7,7 +7,7 @@
  * @fileoverview Homebridge dynamic platform for Resideo / Honeywell Home
  * WiFi Water Leak & Freeze Detectors.
  */
-import type { API, Characteristic as CharacteristicClass, DynamicPlatformPlugin, Logging, PlatformAccessory, Service as ServiceClass } from 'homebridge';
+import type { API, Characteristic as CharacteristicClass, DynamicPlatformPlugin, HapStatusError, Logging, PlatformAccessory, Service as ServiceClass } from 'homebridge';
 import type { ResideoPlatformConfig } from './types';
 export default class ResideoPlatform implements DynamicPlatformPlugin {
     readonly log: Logging;
@@ -22,10 +22,20 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      *  discovery retry that re-registers the same detectors does not re-log it. */
     private readonly bootSummaryLogged;
     /**
-     * Consecutive non-empty discoveries that omitted each device ID. Cleared when
-     * the device reappears; removal requires {@link STALE_REMOVAL_CONFIRMATIONS}.
+     * Accessories that the last non-empty list left out and whose own endpoint has
+     * not answered since, with how many lists in this run counted toward removal.
+     * Keyed by {@link accessoryKey}. The time they have been missing is saved on the
+     * accessory, so that a daily restart does not start the wait again.
      */
-    private readonly pendingRemovalCounts;
+    private readonly pendingRemovals;
+    /** Detectors whose own endpoint has answered since the last list. */
+    private readonly answeredSinceList;
+    /**
+     * When the last list that counts toward removal arrived, by the monotonic
+     * clock. Unset after an empty, unreadable or unstable one, because nobody
+     * knows whether a detector was missing in between.
+     */
+    private countedListAt?;
     private tokenManager?;
     private tokenStore?;
     private client?;
@@ -51,8 +61,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     /** House-level PagerDuty signals. Absent unless options.pagerdutySignals is on. */
     private signals?;
     /**
-     * The poll that follows a non-empty locations list keeps that list's coverage,
-     * so a per-detector GET that throws still counts as the body the list supplied.
+     * The poll that follows a non-empty locations list counts as having reached
+     * Resideo even when every per-detector GET in it throws.
      */
     private signalsInherit;
     /**
@@ -71,6 +81,21 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      * this is a no-op only when the platform was disabled by invalid config.
      */
     recordStateChange(): void;
+    /** Have Homebridge write an accessory's saved context to disk now. */
+    saveAccessory(accessory: PlatformAccessory): void;
+    /** The error that makes the Home app show No Response for a value that is not known. */
+    noResponse(): HapStatusError;
+    /**
+     * How long HomeKit keeps a reading that Resideo has stopped confirming.
+     *
+     * This is the age of the last answer, not of the detector's last check-in. A
+     * detector that reports once a day has a reading that is hours old and still
+     * current, but a leak that starts while Resideo cannot be asked would not show.
+     * An unreachable cloud gets the same patience as an unreachable detector, the
+     * offline hold. It is never less than two polls with all their retries, so one
+     * missed poll cannot make a tile flicker.
+     */
+    get readingLimitMs(): number;
     /** Restore an accessory from the Homebridge cache. */
     configureAccessory(accessory: PlatformAccessory): void;
     private get offlineHoldMs();
@@ -78,15 +103,16 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     private discoverDevices;
     /**
      * Errors that retrying discovery cannot resolve, so we stop instead of
-     * looping the capped backoff forever and spamming the log. This covers bad
-     * credentials/re-link conditions ({@link AuthenticationError} and its
-     * {@link RefreshTokenInvalidError} subclass, {@link ConfigurationError}), a
-     * permissions problem ({@link ForbiddenError}), and any non-retryable HTTP
-     * response such as a 404 ({@link ApiResponseError} with `isRetryable === false`).
-     * Transient 5xx/network/timeout errors remain retryable. A one-off
-     * {@link ApiParseError} (e.g. HTML/WAF body) is also retried — permanent
-     * schema breaks will keep failing until the cloud recovers or the user
-     * intervenes, but will not leave the plugin inert after a single blip.
+     * looping the capped backoff forever and spamming the log. Only the token
+     * endpoint can say this: the refresh token is spent
+     * ({@link RefreshTokenInvalidError}), or the API key and secret are wrong
+     * ({@link ConfigurationError}). The user has to change the config and restart
+     * Homebridge for either.
+     *
+     * Every other answer can pass, so it is retried. A 401 for a token that
+     * Resideo has just issued, a 403, a 404 and an unparseable body are also what
+     * a gateway sends during an incident. Stopping on one would leave every
+     * detector dead until somebody restarted Homebridge.
      */
     private isFatal;
     /**
@@ -105,23 +131,36 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     /** Device IDs present on currently cached accessories. */
     private cachedDetectorIds;
     /**
-     * Re-wire handlers from Homebridge cache when discovery returns empty but
-     * accessories still carry a device + locationId from a prior successful pass.
+     * Cached accessories that neither a list of these detectors nor their own
+     * endpoint accounts for. One with no saved deviceID counts as missing: a list
+     * that includes its detector repairs it, because {@link registerDevice} finds
+     * it by UUID.
+     */
+    private missingAccessories;
+    /** The deviceID of an accessory's detector, or its UUID when the saved record has none. */
+    private accessoryKey;
+    /** Record which accessories are missing now, and start over for every one that is not. */
+    private noteMissing;
+    /**
+     * Re-wire handlers from Homebridge cache for the accessories that a list left
+     * out, when they still carry a device + locationId from a prior successful pass.
      */
     private restoreHandlersFromCache;
-    /** Drop corrupt cache entries that have no deviceID; leave real detectors alone. */
-    private pruneCorruptAccessories;
     /**
      * Stale removal is allowed only when the platform looks stable: circuit breaker
      * closed, not in empty-discovery retry, and diagnostics health is not degraded
-     * (API failures / token issues / polling stalled / empty discovery).
+     * (token issues / polling stalled / empty discovery). The API error rate does
+     * not count: a detector that is gone fails every request, and its own errors
+     * must not keep it.
      */
     private canSafelyRemoveStaleDetectors;
     /**
      * Track detectors missing from a non-empty discovery and only unregister after
-     * {@link STALE_REMOVAL_CONFIRMATIONS} consecutive omissions. A single partial
-     * cloud list must not wipe accessories. Caller must ensure
-     * {@link canSafelyRemoveStaleDetectors} is true.
+     * {@link STALE_REMOVAL_CONFIRMATIONS} omissions in this run and
+     * {@link STALE_REMOVAL_MIN_MS} spent missing in all. A partial cloud list must
+     * not wipe accessories, even when Resideo repeats it for hours. `elapsedMs` is
+     * the time since the previous list, or 0 when that one does not count. Caller
+     * must ensure {@link canSafelyRemoveStaleDetectors} is true.
      */
     private reconcileMissingDetectors;
     private unregisterAccessories;
@@ -129,7 +168,13 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     private trackedDeviceIdForUuid;
     private optionsForDevice;
     private startPolling;
-    /** Run one poll cycle, skipping if a previous cycle is still in flight. */
+    /**
+     * Run one poll cycle, skipping if a previous cycle is still in flight.
+     *
+     * `includeMissing` also asks for the detectors that the list left out. Only the
+     * cycle after a discovery attempt does that: one that is gone fails every time,
+     * and failures at every tick could open the circuit breaker for the others.
+     */
     private runPollCycle;
     /**
      * Poll every device with bounded concurrency so cycle time stays bounded.
@@ -138,11 +183,6 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     private pollAll;
     /**
      * Record the detectors a non-empty locations list just returned.
-     *
-     * Coverage starts over, so an id omitted from this list (including one
-     * waiting out stale-removal) cannot stay covered by the previous poll.
-     * The following poll inherits this coverage: a GET that then throws still
-     * counts as the body this list already supplied.
      *
      * Auth stays as it was. The poll that follows this list clears it only
      * when that poll does not itself see a stopped sign-in. A list that arrives
@@ -153,11 +193,11 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     /** Recompute house signals from this poll, then record whether Resideo answered. */
     private finishSignalCycle;
     /**
-     * Detector ids still represented in HomeKit.
+     * Accessories that decide whether a page can clear.
      *
-     * Handlers are the ones being polled. Cached accessories that are pending
-     * stale-removal are still published, so an omitted id blocks a clear until
-     * it is removed or a later read covers it.
+     * One that waits for removal and was last known dry is left out: no open leak
+     * page is its own, and it may never be read again. Any other one stays, so a
+     * leak that nobody has seen end keeps its page until the accessory is removed.
      */
     private publishedDetectorIds;
     private handleError;

@@ -60,6 +60,8 @@ export declare function tokenStoreFileName(instanceName: string | undefined, con
 export declare function resolveTokenStorePath(storageDir: string, instanceName: string | undefined, consumerKey: string): string;
 export declare class TokenStore {
     private readonly filePath;
+    private readonly storageDir;
+    private readonly fileSuffix;
     private readonly sourceRefreshToken;
     private readonly logger;
     private readonly now;
@@ -70,6 +72,11 @@ export declare class TokenStore {
      *
      * A missing, corrupt, or re-linked record is ignored so startup falls back
      * to the tokens in `config.json`.
+     *
+     * The filename holds the platform name, so a renamed platform has its live
+     * tokens under the old name. A refresh token works once, and falling back to
+     * the one in `config.json` would lock the user out. So this reads every store
+     * for the same API key and takes the newest that belongs to this link.
      */
     load(): StoredTokens | undefined;
     /**
@@ -77,6 +84,7 @@ export declare class TokenStore {
      * failed write must not fail the poll cycle.
      */
     save(tokens: StoredTokens): Promise<void>;
-    private readRecord;
+    /** This instance's file first, then those that other platform names left for the same API key. */
+    private storePaths;
 }
 //# sourceMappingURL=token-store.d.ts.map

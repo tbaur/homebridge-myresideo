@@ -84,6 +84,15 @@ describe('DeviceHold', () => {
     expect(result.device.waterPresent).toBe(true)
   })
 
+  it('keeps a leak that an unreachable record reported until a reachable one says dry', () => {
+    hold.apply(healthy())
+    hold.apply(placeholder({ waterPresent: true }))
+
+    expect(hold.apply(placeholder()).device.waterPresent).toBe(true)
+    expect(hold.apply(healthy()).device.waterPresent).toBe(false)
+    expect(hold.apply(placeholder()).device.waterPresent).toBe(false)
+  })
+
   it('reports offline once the hold has elapsed, without the placeholder battery', () => {
     hold.apply(healthy())
     hold.apply(placeholder())
@@ -146,6 +155,24 @@ describe('DeviceHold', () => {
     noHold.apply(healthy())
 
     expect(noHold.apply(placeholder()).isOfflineHeld).toBe(false)
+  })
+})
+
+describe('DeviceHold clock', () => {
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  it('does not end the hold when the clock of the host is set forward', () => {
+    jest.useFakeTimers({ now: Date.parse('2026-01-01T00:00:00Z') })
+    const hold = new DeviceHold(HOLD_MS)
+    hold.apply(healthy())
+    hold.apply(placeholder())
+    jest.setSystemTime(Date.parse('2026-01-05T00:00:00Z'))
+    expect(hold.apply(placeholder()).isOfflineHeld).toBe(true)
+
+    jest.advanceTimersByTime(HOLD_MS)
+    expect(hold.apply(placeholder()).isOfflineHeld).toBe(false)
   })
 })
 

@@ -62,6 +62,20 @@ afterEach(() => {
 })
 
 describe('TokenManager default requester (native https)', () => {
+  it.each([403, 404, 408])('does not take a %i from the token endpoint as a bad account link', async (status) => {
+    // Only `invalid_grant` says that about the refresh token. These come from
+    // whatever answers in front of the token service.
+    nock(BASE).post('/oauth2/token').reply(status, '<html>unavailable</html>')
+
+    const manager = new TokenManager({
+      consumerKey: 'my-key',
+      consumerSecret: 'my-secret',
+      refreshToken: 'refresh-0',
+      maxRefreshAttempts: 1,
+    })
+    await expect(manager.getAccessToken()).rejects.toBeInstanceOf(NetworkError)
+  })
+
   it('refreshes the access token over the wire', async () => {
     nock(BASE)
       .post('/oauth2/token')
