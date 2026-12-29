@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.5](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.4...v2.1.5) (2026-12-29)
+
+
+### Bug Fixes
+
+* declare HomeKit (HAP) support in the package keywords ([933b0cd](https://github.com/tbaur/homebridge-myresideo/commit/933b0cdd1602cf12f86c7157f4b1753144179d0f))
+* send a renamed detector's new name to HomeKit ([#148](https://github.com/tbaur/homebridge-myresideo/issues/148)) ([933b0cd](https://github.com/tbaur/homebridge-myresideo/commit/933b0cdd1602cf12f86c7157f4b1753144179d0f))
+
 ## [2.1.4](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.3...v2.1.4) (2026-12-20)
 
 
