@@ -124,7 +124,7 @@ If the report lasts past the hold, the detector shows No Response and a fault, w
 
 ## Discovery and stale removal
 
-Discovery runs at startup and finds every water leak detector across all locations on the account.
+Discovery runs at startup and finds every water leak detector across all locations on the account. It also runs again when Resideo refuses one detector, or says that it does not exist (404), and still answers for another: at once, and then about once an hour while that goes on. A detector that left the account is then removed without a restart.
 
 A failure at startup is retried with capped backoff (up to 5 minutes between attempts) instead of leaving the plugin inert until a restart. Only two answers stop the retries, because you have to change the config for either: Resideo says that the refresh token is no longer valid, or that the Consumer Key or Secret is wrong.
 

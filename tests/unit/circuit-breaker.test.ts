@@ -91,6 +91,23 @@ describe('CircuitBreaker', () => {
       expect(breaker.state).toBe(CircuitState.HALF_OPEN)
     })
 
+    it('transitions to half-open after reset timeout when the wall clock is set back in between', () => {
+      const breaker = new CircuitBreaker({
+        failureThreshold: 1,
+        resetTimeout: 30_000,
+      })
+
+      breaker.recordFailure()
+      jest.setSystemTime(Date.now() - 2 * 60 * 60_000)
+
+      jest.advanceTimersByTime(29_000)
+      expect(breaker.canRequest()).toBe(false)
+
+      jest.advanceTimersByTime(1000)
+      expect(breaker.canRequest()).toBe(true)
+      expect(breaker.state).toBe(CircuitState.HALF_OPEN)
+    })
+
     it('limits requests in half-open', () => {
       const breaker = new CircuitBreaker({
         failureThreshold: 1,

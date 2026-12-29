@@ -30,6 +30,7 @@ import {
   resolveRestTransportState,
 } from './diagnostics/format'
 import {
+  ApiResponseError,
   AuthenticationError,
   CircuitBreakerError,
   ConfigurationError,
@@ -135,10 +136,10 @@ function savedMissingMs(accessory: PlatformAccessory): number | undefined {
   return typeof missingMs === 'number' && missingMs >= 0 && missingMs <= STALE_REMOVAL_MIN_MS ? missingMs : undefined
 }
 
-/** One detector that Resideo refused to report on in a poll. */
+/** One detector that Resideo refused to report on in a poll. A 404 has no `failure`: it says nothing about the sign-in. */
 interface Refusal {
   deviceID: string
-  failure: SignInFailure
+  failure?: SignInFailure
   err: unknown
 }
 
@@ -1001,7 +1002,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
           failed++
           this.log.debug(`Polling skipped for ${handler.displayName}: ${sanitizeError(err)}`)
           const failure = signalFailureFrom(err)
-          if (failure) {
+          if (failure || (err instanceof ApiResponseError && err.httpStatus === 404)) {
             refusals.push({ deviceID, failure, err })
           }
         }
@@ -1020,8 +1021,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
    * have left the account since the last list. That list is then read again
    * before anything pages. A detector that it still has and that is refused
    * again pages. One that it leaves out is missing, and its refusals do not count.
-   * While such a page is open, the list is read once an hour, because the
-   * detector may leave the account later.
+   * While the refusals go on, the list is read once an hour, because the detector
+   * may leave the account later. A 404 only has the list read, and never pages.
    */
   private judgeRefusals(refusals: readonly Refusal[], isSignInAccepted: boolean): SignInFailure | undefined {
     let auth: SignInFailure | undefined
@@ -1029,14 +1030,14 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     for (const { deviceID, failure, err } of refusals) {
       if (isSignInAccepted && this.answeredSinceList.delete(deviceID)) {
         needsList = true
-      } else if (!auth) {
+      } else if (failure && !auth) {
         auth = failure
         this.signals?.noteAuth(failure)
         this.handleError('poll', err)
       }
     }
     const isListOld = performance.now() - this.listAskedAt >= REFUSED_LIST_INTERVAL_MS
-    if (needsList || (auth && isSignInAccepted && isListOld)) {
+    if (needsList || (refusals.length > 0 && isSignInAccepted && isListOld)) {
       this.discoveryAttempt = 0
       this.scheduleDiscoveryRetry()
     }

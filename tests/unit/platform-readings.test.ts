@@ -902,6 +902,61 @@ describe('an auth-failed page', () => {
   })
 })
 
+describe('a detector that answers 404', () => {
+  const missing = (...deviceIDs: string[]): void => {
+    mockGetDetector.mockImplementation(async (deviceID: string) => {
+      if (deviceIDs.includes(deviceID)) {
+        throw new ApiResponseError(404, 'not found')
+      }
+      return healthy({ deviceID })
+    })
+  }
+
+  beforeEach(() => {
+    answerWith(healthy(), healthy({ deviceID: 'dev-2' }))
+  })
+
+  it('is removed a day after it left the account, without a page or an error', async () => {
+    const { unregister, log } = await launch({ config: paged })
+    listOf(healthy())
+    missing('dev-2')
+    for (let minute = 0; minute < 10; minute++) {
+      await jest.advanceTimersByTimeAsync(MINUTE)
+      expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(false)
+    }
+    await jest.advanceTimersByTimeAsync(23 * HOUR)
+    expect(unregister).not.toHaveBeenCalled()
+
+    await jest.advanceTimersByTimeAsync(2 * HOUR)
+    expect(unregister).toHaveBeenCalledTimes(1)
+    expect(log.error).not.toHaveBeenCalled()
+  })
+
+  it('stays, with one list at once and then one an hour, while the list still has it', async () => {
+    const { unregister, log } = await launch({ config: paged })
+    missing('dev-2')
+    await jest.advanceTimersByTimeAsync(3 * MINUTE)
+    expect(mockGetLocations).toHaveBeenCalledTimes(2)
+
+    for (let minute = 0; minute < 5 * 60; minute++) {
+      await jest.advanceTimersByTimeAsync(MINUTE)
+      expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(false)
+    }
+    // They are a little more than an hour apart, so the fifth one is not due yet.
+    expect(mockGetLocations).toHaveBeenCalledTimes(2 + 4)
+    expect(unregister).not.toHaveBeenCalled()
+    expect(log.error).not.toHaveBeenCalled()
+  })
+
+  it('does not have the list read when no detector answers', async () => {
+    await launch({ config: paged })
+    missing('dev-1', 'dev-2')
+    await jest.advanceTimersByTimeAsync(5 * HOUR)
+
+    expect(mockGetLocations).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a record that is old or incomplete', () => {
   /** A record that leaves out the reachability flags, as the API may for a healthy detector. */
   const unflagged = (lastCheckin: string | undefined): WaterLeakDetector =>

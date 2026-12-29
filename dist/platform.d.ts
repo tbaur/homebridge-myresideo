@@ -194,8 +194,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      * have left the account since the last list. That list is then read again
      * before anything pages. A detector that it still has and that is refused
      * again pages. One that it leaves out is missing, and its refusals do not count.
-     * While such a page is open, the list is read once an hour, because the
-     * detector may leave the account later.
+     * While the refusals go on, the list is read once an hour, because the detector
+     * may leave the account later. A 404 only has the list read, and never pages.
      */
     private judgeRefusals;
     /**

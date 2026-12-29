@@ -13,6 +13,7 @@
  */
 
 import { CircuitBreakerError } from '../errors'
+import { elapsedMs } from '../utils/clock'
 
 /** Circuit breaker states. */
 export enum CircuitState {
@@ -61,6 +62,7 @@ export interface CircuitBreakerStatus {
   state: CircuitState
   failures: number
   successes: number
+  /** By {@link elapsedMs}, so a wall clock that is set back cannot keep the circuit open. */
   lastFailureTime: number | null
   halfOpenRequests: number
   isOpen: boolean
@@ -121,7 +123,7 @@ export class CircuitBreaker {
 
   /** Drop failure timestamps that fall outside the sliding window. */
   private cleanupFailures(): void {
-    const cutoff = Date.now() - this.failureWindow
+    const cutoff = elapsedMs() - this.failureWindow
     this.failureTimestamps = this.failureTimestamps.filter(ts => ts > cutoff)
     this.failures = this.failureTimestamps.length
   }
@@ -133,7 +135,7 @@ export class CircuitBreaker {
     }
 
     if (this._state === CircuitState.OPEN) {
-      if (this.lastFailureTime && (Date.now() - this.lastFailureTime) >= this.resetTimeout) {
+      if (this.lastFailureTime !== null && (elapsedMs() - this.lastFailureTime) >= this.resetTimeout) {
         this.halfOpenRequests = 0
         this.successes = 0
         this.transitionTo(CircuitState.HALF_OPEN)
@@ -174,7 +176,7 @@ export class CircuitBreaker {
       return
     }
 
-    const now = Date.now()
+    const now = elapsedMs()
     this.lastFailureTime = now
     this.failureTimestamps.push(now)
 
@@ -209,10 +211,10 @@ export class CircuitBreaker {
 
   /** Current circuit breaker status. */
   getStatus(): CircuitBreakerStatus {
-    const now = Date.now()
+    const now = elapsedMs()
     let remainingResetTime: number | null = null
 
-    if (this._state === CircuitState.OPEN && this.lastFailureTime) {
+    if (this._state === CircuitState.OPEN && this.lastFailureTime !== null) {
       remainingResetTime = Math.max(0, this.resetTimeout - (now - this.lastFailureTime))
     }
 

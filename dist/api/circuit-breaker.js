@@ -15,6 +15,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CircuitBreaker = exports.DEFAULT_CIRCUIT_BREAKER_CONFIG = exports.CircuitState = void 0;
 const errors_1 = require("../errors");
+const clock_1 = require("../utils/clock");
 /** Circuit breaker states. */
 var CircuitState;
 (function (CircuitState) {
@@ -87,7 +88,7 @@ class CircuitBreaker {
     }
     /** Drop failure timestamps that fall outside the sliding window. */
     cleanupFailures() {
-        const cutoff = Date.now() - this.failureWindow;
+        const cutoff = (0, clock_1.elapsedMs)() - this.failureWindow;
         this.failureTimestamps = this.failureTimestamps.filter(ts => ts > cutoff);
         this.failures = this.failureTimestamps.length;
     }
@@ -97,7 +98,7 @@ class CircuitBreaker {
             return true;
         }
         if (this._state === CircuitState.OPEN) {
-            if (this.lastFailureTime && (Date.now() - this.lastFailureTime) >= this.resetTimeout) {
+            if (this.lastFailureTime !== null && ((0, clock_1.elapsedMs)() - this.lastFailureTime) >= this.resetTimeout) {
                 this.halfOpenRequests = 0;
                 this.successes = 0;
                 this.transitionTo(CircuitState.HALF_OPEN);
@@ -135,7 +136,7 @@ class CircuitBreaker {
         if (this._state === CircuitState.OPEN) {
             return;
         }
-        const now = Date.now();
+        const now = (0, clock_1.elapsedMs)();
         this.lastFailureTime = now;
         this.failureTimestamps.push(now);
         if (this._state === CircuitState.HALF_OPEN) {
@@ -167,9 +168,9 @@ class CircuitBreaker {
     }
     /** Current circuit breaker status. */
     getStatus() {
-        const now = Date.now();
+        const now = (0, clock_1.elapsedMs)();
         let remainingResetTime = null;
-        if (this._state === CircuitState.OPEN && this.lastFailureTime) {
+        if (this._state === CircuitState.OPEN && this.lastFailureTime !== null) {
             remainingResetTime = Math.max(0, this.resetTimeout - (now - this.lastFailureTime));
         }
         return {

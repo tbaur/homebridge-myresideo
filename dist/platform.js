@@ -862,7 +862,7 @@ class ResideoPlatform {
                     failed++;
                     this.log.debug(`Polling skipped for ${handler.displayName}: ${(0, utils_1.sanitizeError)(err)}`);
                     const failure = (0, resideo_signals_1.signalFailureFrom)(err);
-                    if (failure) {
+                    if (failure || (err instanceof errors_1.ApiResponseError && err.httpStatus === 404)) {
                         refusals.push({ deviceID, failure, err });
                     }
                 }
@@ -879,8 +879,8 @@ class ResideoPlatform {
      * have left the account since the last list. That list is then read again
      * before anything pages. A detector that it still has and that is refused
      * again pages. One that it leaves out is missing, and its refusals do not count.
-     * While such a page is open, the list is read once an hour, because the
-     * detector may leave the account later.
+     * While the refusals go on, the list is read once an hour, because the detector
+     * may leave the account later. A 404 only has the list read, and never pages.
      */
     judgeRefusals(refusals, isSignInAccepted) {
         let auth;
@@ -889,14 +889,14 @@ class ResideoPlatform {
             if (isSignInAccepted && this.answeredSinceList.delete(deviceID)) {
                 needsList = true;
             }
-            else if (!auth) {
+            else if (failure && !auth) {
                 auth = failure;
                 this.signals?.noteAuth(failure);
                 this.handleError('poll', err);
             }
         }
         const isListOld = performance.now() - this.listAskedAt >= settings_1.REFUSED_LIST_INTERVAL_MS;
-        if (needsList || (auth && isSignInAccepted && isListOld)) {
+        if (needsList || (refusals.length > 0 && isSignInAccepted && isListOld)) {
             this.discoveryAttempt = 0;
             this.scheduleDiscoveryRetry();
         }
