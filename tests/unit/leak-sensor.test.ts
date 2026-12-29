@@ -175,6 +175,22 @@ describe('LeakSensorAccessory payload guard', () => {
   })
 })
 
+describe('LeakSensorAccessory name', () => {
+  // A restored accessory keeps the Name it was cached with, so a rename only
+  // reaches HomeKit when the constructor writes it again.
+  const names: Array<[string, LeakDetectorOptions, string]> = [
+    ['the accessory name', { deviceID: 'dev-1' }, 'Test Detector'],
+    ['the configured name', { deviceID: 'dev-1', name: 'Zone One' }, 'Zone One'],
+  ]
+
+  it.each(names)('publishes %s in the accessory information', (_label, options, expected) => {
+    const { accessory } = build(baseDevice(), options)
+    const information = accessory.services.get(Service.AccessoryInformation)
+
+    expect(information?.setCharacteristic).toHaveBeenCalledWith(Characteristic.Name, expected)
+  })
+})
+
 describe('LeakSensorAccessory', () => {
   it('reflects leak-detected state', () => {
     const { accessory } = build(baseDevice({ waterPresent: true }))

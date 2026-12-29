@@ -447,7 +447,7 @@ class ResideoPlatform {
             // from cache instead of waiting for a full locations payload to return.
             accessory.context.locationId = locationId;
             // Keep the cached accessory's name in step with a changed config/device name.
-            accessory.displayName = displayName;
+            accessory.updateDisplayName(displayName);
             this.api.updatePlatformAccessories([accessory]);
         }
         else {

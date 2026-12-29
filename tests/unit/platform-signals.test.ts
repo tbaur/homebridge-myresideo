@@ -63,6 +63,7 @@ import {
 } from '../../src/errors'
 import ResideoPlatform from '../../src/platform'
 import { PAGERDUTY_STARTUP_LOG, createResideoSignals } from '../../src/resideo-signals'
+import { updateDisplayName } from '../helpers/platform-accessory'
 import type { ResideoPlatformConfig, WaterLeakDetector } from '../../src/types'
 import type { API, Logging, PlatformAccessory } from 'homebridge'
 
@@ -115,6 +116,7 @@ function makeApi() {
     platformAccessory: jest.fn((name: string, uuid: string) => ({
       displayName: name,
       UUID: uuid,
+      updateDisplayName,
       context: {} as Record<string, unknown>,
     })),
     registerPlatformAccessories: jest.fn(),
@@ -145,6 +147,7 @@ function cachedAccessory(device: WaterLeakDetector): PlatformAccessory {
   return {
     UUID: `uuid-${device.deviceID}`,
     displayName: device.userDefinedDeviceName ?? 'Cached',
+    updateDisplayName,
     context: { device, locationId: 1 },
   } as unknown as PlatformAccessory
 }
@@ -467,6 +470,7 @@ describe('PagerDuty signal wiring', () => {
     platform.configureAccessory({
       UUID: 'uuid-broken',
       displayName: 'Broken',
+      updateDisplayName,
       context: { device: {} },
     } as unknown as PlatformAccessory)
     handlers.didFinishLaunching()

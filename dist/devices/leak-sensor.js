@@ -66,7 +66,10 @@ class LeakSensorAccessory {
         this.defaultFreezeThreshold = defaultFreezeThreshold;
         const { Service, Characteristic } = this.platform;
         const device = this.accessory.context.device;
+        // A restored accessory keeps the Name it was cached with, so write it on
+        // every start or a renamed detector keeps its old name in HomeKit.
         this.accessory.getService(Service.AccessoryInformation)
+            .setCharacteristic(Characteristic.Name, this.displayName)
             .setCharacteristic(Characteristic.Manufacturer, 'Resideo')
             .setCharacteristic(Characteristic.Model, device.deviceType || 'Water Leak Detector')
             .setCharacteristic(Characteristic.SerialNumber, device.deviceID)
