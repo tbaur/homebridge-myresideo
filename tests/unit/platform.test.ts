@@ -57,6 +57,7 @@ import {
   MIN_DIAGNOSTICS_INTERVAL_SEC,
   MIN_REFRESH_RATE_SEC,
 } from '../../src/settings'
+import { updateDisplayName } from '../helpers/platform-accessory'
 import type { ResideoPlatformConfig, WaterLeakDetector } from '../../src/types'
 import type { API, Logging, PlatformAccessory } from 'homebridge'
 
@@ -92,6 +93,7 @@ function makeApi() {
     platformAccessory: jest.fn((name: string, uuid: string) => ({
       displayName: name,
       UUID: uuid,
+      updateDisplayName,
       context: {} as Record<string, unknown>,
     })),
     registerPlatformAccessories: jest.fn(),
@@ -303,6 +305,7 @@ describe('discovery and polling', () => {
     const stale = {
       UUID: 'uuid-old',
       displayName: 'Old Detector',
+      updateDisplayName,
       context: { device: { deviceID: 'old-dev' }, locationId: 1 },
     } as unknown as PlatformAccessory
     platform.configureAccessory(stale)
@@ -345,6 +348,7 @@ describe('discovery and polling', () => {
     platform.configureAccessory({
       UUID: 'uuid-old',
       displayName: 'Old Detector',
+      updateDisplayName,
       context: { device: { deviceID: 'old-dev' }, locationId: 1 },
     } as unknown as PlatformAccessory)
 
@@ -386,11 +390,13 @@ describe('discovery and polling', () => {
     platform.configureAccessory({
       UUID: 'uuid-myresideo-dev-1',
       displayName: 'Kitchen',
+      updateDisplayName,
       context: { device: { ...kept }, locationId: 1 },
     } as unknown as PlatformAccessory)
     platform.configureAccessory({
       UUID: 'uuid-myresideo-dev-2',
       displayName: 'Laundry',
+      updateDisplayName,
       context: { device: { ...missing }, locationId: 1 },
     } as unknown as PlatformAccessory)
 
@@ -420,6 +426,7 @@ describe('discovery and polling', () => {
     const corrupt = {
       UUID: 'uuid-corrupt',
       displayName: 'Corrupt Detector',
+      updateDisplayName,
       context: { device: {} },
     } as unknown as PlatformAccessory
     platform.configureAccessory(corrupt)
@@ -518,6 +525,7 @@ describe('discovery and polling', () => {
     const cached = {
       UUID: 'uuid-myresideo-dev-1',
       displayName: 'Kitchen Sink LD',
+      updateDisplayName,
       context: { device: { ...leakDevice }, locationId: 1293395 },
     } as unknown as PlatformAccessory
     platform.configureAccessory(cached)
@@ -869,6 +877,7 @@ describe('accessory re-discovery', () => {
     const cached = {
       UUID: 'uuid-myresideo-dev-1',
       displayName: 'Old Name',
+      updateDisplayName,
       context: { device: { ...leakDevice } },
     } as unknown as PlatformAccessory
     platform.configureAccessory(cached)

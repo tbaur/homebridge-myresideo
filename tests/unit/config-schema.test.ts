@@ -187,3 +187,15 @@ describe('config.schema.json', () => {
     expect(prop?.maximum).toBe(40)
   })
 })
+
+describe('package.json keywords', () => {
+  // The Homebridge UI reads the declared transports as the complete list.
+  it('declares HAP as its only transport', () => {
+    const raw = readFileSync(resolve(__dirname, '../../package.json'), 'utf8')
+    const { keywords } = JSON.parse(raw) as { keywords: string[] }
+
+    expect(keywords).toContain('homebridge-plugin')
+    expect(keywords).toContain('supports-hap')
+    expect(keywords).not.toContain('supports-matter')
+  })
+})
