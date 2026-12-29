@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.7](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.6...v2.1.7) (2026-12-29)
+
+
+### Bug Fixes
+
+* do not page a refused sign-in for a detector that left the account ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* do not show an old no-leak state after an outage or restart ([#154](https://github.com/tbaur/homebridge-myresideo/issues/154)) ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* do not show an old reading as current after the host was asleep ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* keep polling when the clock is set back during a Resideo outage ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* keep reading the other detectors when one always fails ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* keep showing a leak that an unreachable detector still reports ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* keep the cloud-offline page open when Homebridge restarts ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* let a page clear when the saved record of a detector is damaged ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+* remove a detector that left the account without a restart ([78e1ccb](https://github.com/tbaur/homebridge-myresideo/commit/78e1ccbb838ccff49c2865a2ab385a25381c22e2))
+
 ## [2.1.6](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.5...v2.1.6) (2026-12-29)
 
 
