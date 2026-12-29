@@ -50,6 +50,7 @@ export interface CircuitBreakerStatus {
     state: CircuitState;
     failures: number;
     successes: number;
+    /** By {@link elapsedMs}, so a wall clock that is set back cannot keep the circuit open. */
     lastFailureTime: number | null;
     halfOpenRequests: number;
     isOpen: boolean;

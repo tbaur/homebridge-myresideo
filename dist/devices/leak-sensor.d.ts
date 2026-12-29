@@ -48,7 +48,7 @@ export declare class LeakSensorAccessory {
     private readonly freezeService?;
     private readonly options;
     private readonly defaultFreezeThreshold?;
-    /** When the last record came from Resideo, or `undefined` before the first. By the monotonic clock. */
+    /** When the last record came from Resideo, or `undefined` before the first. By {@link elapsedMs}. */
     private recordAt?;
     /** When each service's reading was last confirmed, by the same clock. Absent means it is not known. */
     private readonly readingAt;

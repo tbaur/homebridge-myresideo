@@ -149,6 +149,8 @@ describe('ResideoSignals', () => {
 
   it('starts a new five minutes after a body arrives', () => {
     signals.start()
+    signals.observe(detector())
+    signals.settle(['dev-1'])
     signals.noteReached()
     jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
     expect(writer.last(SIGNAL_CLOUD_OFFLINE)?.active).toBe(false)
@@ -422,12 +424,40 @@ describe('ResideoSignals', () => {
       expect(writer.last(SIGNAL_LEAK)?.active).toBe(false)
     })
 
+    it('lets a leak end while an offline detector is not known to be wet or dry', () => {
+      signals.restore('a', undefined)
+      signals.observe(placeholder('a'))
+      signals.observe(detector({ deviceID: 'b' }))
+      signals.settle(['a', 'b'])
+      // The page may be from before the restart, and then it can be about this detector.
+      expect(writer.last(SIGNAL_LEAK)).toBeUndefined()
+
+      signals.observe(detector({ deviceID: 'b', waterPresent: true }))
+      signals.settle(['a', 'b'])
+      signals.observe(detector({ deviceID: 'b' }))
+      signals.settle(['a', 'b'])
+      expect(writer.last(SIGNAL_LEAK)?.active).toBe(false)
+    })
+
     it('does not take a dry record from the hold as proof', () => {
       signals.restore('dev-1', true)
       signals.observe(detector(), true)
       signals.settle(['dev-1'])
 
       expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
+    })
+
+    it('does not clear the cloud-offline page before it is known that a detector is reachable', () => {
+      signals.observe(placeholder('a'), true)
+      signals.observe(placeholder('b'), true)
+      signals.settle(['a', 'b'])
+      signals.noteReached()
+      expect(writer.last(SIGNAL_CLOUD_OFFLINE)).toBeUndefined()
+
+      signals.observe(detector({ deviceID: 'a' }))
+      signals.settle(['a', 'b'])
+      signals.noteReached()
+      expect(writer.last(SIGNAL_CLOUD_OFFLINE)?.active).toBe(false)
     })
 
     it('does not clear the offline page while the first report is still held', () => {
@@ -579,6 +609,8 @@ describe('ResideoSignals', () => {
     jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
     expect(cloudWrites()).toBe(1)
 
+    signals.observe(detector())
+    signals.settle(['dev-1'])
     signals.noteReached()
     expect(writer.last(SIGNAL_CLOUD_OFFLINE)?.active).toBe(false)
   })

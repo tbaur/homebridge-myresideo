@@ -35,6 +35,7 @@ import {
   knownLeakState,
   resolveFreezeThreshold,
 } from '../utils'
+import { elapsedMs } from '../utils/clock'
 import type ResideoPlatform from '../platform'
 
 /**
@@ -122,7 +123,7 @@ export class LeakSensorAccessory {
 
   private readonly options: LeakDetectorOptions
   private readonly defaultFreezeThreshold?: number
-  /** When the last record came from Resideo, or `undefined` before the first. By the monotonic clock. */
+  /** When the last record came from Resideo, or `undefined` before the first. By {@link elapsedMs}. */
   private recordAt?: number
   /** When each service's reading was last confirmed, by the same clock. Absent means it is not known. */
   private readonly readingAt = new Map<Service, number>()
@@ -248,12 +249,12 @@ export class LeakSensorAccessory {
   }
 
   private isCurrent(at: number | undefined): boolean {
-    return at !== undefined && performance.now() - at < this.platform.readingLimitMs
+    return at !== undefined && elapsedMs() - at < this.platform.readingLimitMs
   }
 
   /** The service's reading is what the last record says, so reads may answer with it. */
   private confirm(service: Service): void {
-    this.readingAt.set(service, performance.now())
+    this.readingAt.set(service, elapsedMs())
   }
 
   /** The service's reading is not known, so reads fail until a record confirms it. */
@@ -315,8 +316,11 @@ export class LeakSensorAccessory {
     }
 
     this.logCheckIn(device, latencyMs)
-    this.logActiveAlarms(device, alarmActive)
-    this.logObservedState(state)
+    if (source !== 'held' || state.online) {
+      // An unreachable record leaves the alarms out. During the hold, that does not mean that they cleared.
+      this.logActiveAlarms(device, alarmActive)
+    }
+    this.logObservedState(state, source)
     this.baselineEstablished = true
   }
 
@@ -367,7 +371,7 @@ export class LeakSensorAccessory {
     // An unreachable device's readings are stale, and an active alarm is a
     // condition the user should see; both are surfaced as a HomeKit fault.
     const offline = !state.online
-    this.recordAt = performance.now()
+    this.recordAt = elapsedMs()
 
     if (leak !== undefined) {
       this.leakService.updateCharacteristic(
@@ -512,13 +516,15 @@ export class LeakSensorAccessory {
    * platform logs a one-line boot state summary per device at startup, so
    * transitions are only reported here on later polls.
    */
-  private logObservedState(state: ObservedState): void {
+  private logObservedState(state: ObservedState, source: RecordSource): void {
     const prev = this.prev
     const name = this.displayName
     const { log } = this.platform
     // A record that proves neither wet nor dry changes nothing, so it must not
     // log a leak as cleared.
     const leak = state.leak ?? prev?.leak
+    // During the hold, an unreachable report is not believed yet.
+    const online = source === 'held' && prev ? prev.online : state.online
 
     // Only after a baseline exists; the discovery-time observation is silent.
     if (this.baselineEstablished && prev !== undefined) {
@@ -528,9 +534,9 @@ export class LeakSensorAccessory {
         log.info(`${name}: leak cleared`)
       }
 
-      if (!state.online && prev.online) {
+      if (!online && prev.online) {
         log.info(`${name}: went offline`)
-      } else if (state.online && !prev.online) {
+      } else if (online && !prev.online) {
         log.info(`${name}: back online`)
       }
 
@@ -552,7 +558,7 @@ export class LeakSensorAccessory {
 
       if (
         leak !== prev.leak
-        || state.online !== prev.online
+        || online !== prev.online
         || state.lowBattery !== prev.lowBattery
         || state.freezing !== prev.freezing
       ) {
@@ -562,7 +568,7 @@ export class LeakSensorAccessory {
 
     this.prev = {
       leak,
-      online: state.online,
+      online,
       lowBattery: state.lowBattery,
       freezing: state.freezing,
     }

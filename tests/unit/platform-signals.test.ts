@@ -439,7 +439,7 @@ describe('PagerDuty signal wiring', () => {
     ['false', { leak: false }, false],
     ['damaged', { leak: 'wet' }, undefined],
     ['missing, with a last record that says dry', {}, false],
-    ['missing, with a last record that says wet', { device: { ...leakDevice, waterPresent: true } }, undefined],
+    ['missing, with a last record that says wet', { device: { ...leakDevice, waterPresent: true } }, true],
     ['missing, with a damaged last record', { device: { ...leakDevice, waterPresent: 'no' } }, undefined],
   ])('takes over a saved leak state that is %s', (_label, context, expected) => {
     const platform = new ResideoPlatform(makeLog(), validConfig(true), makeApi().api as unknown as API)

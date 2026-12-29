@@ -113,11 +113,12 @@ export function signalFailureFrom(error: unknown): SignInFailure | undefined {
  *
  * A body that says leak or low battery pages immediately. Offline pages when
  * settle runs. If every published detector is offline, that is a cloud problem
- * and pages cloud-offline instead of detector-offline. A clear is written only
- * when every detector still published is known not to have the condition. A
- * detector that was not read keeps its last reading, and one that was never read
- * is not known. An empty cloud list and a thrown read are therefore not a clear.
- * Shutdown closes the writer and leaves every row as it was.
+ * and pages cloud-offline instead of detector-offline. A clear waits until every
+ * detector still published is known not to have the condition, with one exception
+ * for a leak, see {@link ResideoSignals.settle}. A detector that was not read
+ * keeps its last reading, and one that was never read is not known. An empty
+ * cloud list and a thrown read are therefore not a clear. Shutdown closes the
+ * writer and leaves every row as it was.
  */
 export class ResideoSignals {
   readonly #writer: SignalWriter
@@ -125,8 +126,10 @@ export class ResideoSignals {
   readonly #readings = new Map<string, Reading>()
   #offlineTimer: ReturnType<typeof setTimeout> | null = null
   #isCloudOfflineConfirmed = false
-  /** Resideo answered, but reported every published detector offline. */
-  #isCloudDegraded = false
+  /** Resideo answered, but reported every published detector offline. `undefined` until that is known. */
+  #isCloudDegraded?: boolean
+  /** A dry detector became wet in this run, so an open leak page is not only about a leak from before a restart. */
+  #hasLeakBegun = false
   #cloudSummary = CLOUD_OFFLINE_SUMMARY
   #isAuthRejected = false
   /** This poll saw a stopped sign-in. noteReached must not clear it. */
@@ -160,7 +163,7 @@ export class ResideoSignals {
    *
    * Does not write. A page that is open for it then stays open until a record
    * says that the condition is over. `undefined` means that the leak state is
-   * not known, which also keeps a page open. A battery page is not worth that.
+   * not known, see {@link settle}. A battery page is not worth that.
    */
   restore(deviceId: string, leak: boolean | undefined, lowBattery = false): void {
     this.#readings.set(deviceId, { leak, lowBattery })
@@ -179,8 +182,10 @@ export class ResideoSignals {
     if (this.#isClosed || device.deviceID.length === 0) {
       return
     }
-    const reading = readingFrom(device, isOfflineHeld, this.#readings.get(device.deviceID))
+    const prior = this.#readings.get(device.deviceID)
+    const reading = readingFrom(device, isOfflineHeld, prior)
     this.#readings.set(device.deviceID, reading)
+    this.#noteLeakBegun(prior, reading)
     if (reading.leak) {
       this.#writeLeak(true)
     }
@@ -204,6 +209,7 @@ export class ResideoSignals {
       return
     }
     const prior = this.#readings.get(device.deviceID)
+    this.#noteLeakBegun(prior, next)
     this.#readings.set(device.deviceID, {
       leak: next.leak || prior?.leak,
       offline: next.offline || prior?.offline,
@@ -215,6 +221,11 @@ export class ResideoSignals {
     if (next.lowBattery) {
       this.#writeBattery(true)
     }
+  }
+
+  /** False while an open leak page can only be about a leak from before a restart. */
+  get hasLeakBegun(): boolean {
+    return this.#hasLeakBegun
   }
 
   /** Start a poll. It has not seen a stopped sign-in yet. */
@@ -229,21 +240,31 @@ export class ResideoSignals {
    * Raise or clear each house signal from what is known about every published
    * detector. Zero published detectors is a real clear: the last one was
    * removed, which is not an empty cloud list.
+   *
+   * A detector whose record does not say if it is wet can be what an open leak
+   * page from before a restart is about, so it keeps that page open. It does not
+   * keep a leak that began in this run from ending, or the next leak would not
+   * page. If it is wet after all, its next record that says so pages again.
    */
   settle(publishedIds: readonly string[]): void {
     if (this.#isClosed) {
       return
     }
-    const readings = publishedIds.map(id => this.#readings.get(id) ?? {})
-    const isEveryDetectorOffline = readings.length >= CLOUD_DEGRADED_MIN_DETECTORS
-      && readings.every(reading => reading.offline === true)
-    this.#settleSignal(readings.map(reading => reading.leak), active => this.#writeLeak(active))
+    const readings = publishedIds.map((id): Reading => this.#readings.get(id) ?? {})
+    const canAllBeOffline = readings.length >= CLOUD_DEGRADED_MIN_DETECTORS
+      && readings.every(reading => reading.offline !== false)
+    const isEveryDetectorOffline = canAllBeOffline && readings.every(reading => reading.offline === true)
+    const leaks = readings.map(({ leak, offline }) =>
+      leak ?? (this.#hasLeakBegun && offline !== undefined ? false : undefined))
+    this.#settleSignal(leaks, active => this.#writeLeak(active))
     this.#settleSignal(
       isEveryDetectorOffline ? [] : readings.map(reading => reading.offline),
       active => this.#writeOffline(active),
     )
     this.#settleSignal(readings.map(reading => reading.lowBattery), active => this.#writeBattery(active))
-    this.#setCloudDegraded(isEveryDetectorOffline)
+    if (isEveryDetectorOffline || !canAllBeOffline) {
+      this.#setCloudDegraded(isEveryDetectorOffline)
+    }
   }
 
   /** One detector that has the condition raises it. It clears only when none has it and none is unknown. */
@@ -341,6 +362,11 @@ export class ResideoSignals {
     this.#writer.close()
   }
 
+  /** One that was already wet, or not known, may have leaked since before a restart. */
+  #noteLeakBegun(prior: Reading | undefined, next: Reading): void {
+    this.#hasLeakBegun ||= prior?.leak === false && next.leak === true
+  }
+
   #writeLeak(active: boolean): void {
     this.#writer.write(SIGNAL_LEAK, { active, severity: 'critical', summary: LEAK_SUMMARY })
   }
@@ -371,19 +397,24 @@ export class ResideoSignals {
   }
 
   #setCloudDegraded(isDegraded: boolean): void {
-    if (isDegraded === this.#isCloudDegraded) {
-      return
-    }
+    const hasChanged = isDegraded !== (this.#isCloudDegraded ?? false)
     this.#isCloudDegraded = isDegraded
-    this.#writeCloud()
+    if (hasChanged) {
+      this.#writeCloud()
+    }
   }
 
   /**
    * One cloud-offline row covers both causes. Resideo not answering wins the
-   * summary. A clear repeats the sentence the page used.
+   * summary. A clear repeats the sentence the page used, and it waits until it is
+   * known that a detector is reachable: after a restart, a page can still be open.
    */
   #writeCloud(): void {
-    const active = (this.#isCloudOfflineConfirmed || this.#isCloudDegraded) && !this.#isAuthRejected
+    const isDown = this.#isCloudOfflineConfirmed || this.#isCloudDegraded
+    if (isDown === undefined && !this.#isAuthRejected) {
+      return
+    }
+    const active = isDown === true && !this.#isAuthRejected
     if (active) {
       this.#cloudSummary = this.#isCloudOfflineConfirmed ? CLOUD_OFFLINE_SUMMARY : CLOUD_DEGRADED_SUMMARY
     }

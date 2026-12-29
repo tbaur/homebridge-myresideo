@@ -17,6 +17,7 @@
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.DeviceHold = void 0;
 exports.withoutPlaceholderBattery = withoutPlaceholderBattery;
+const clock_1 = require("./utils/clock");
 const mappers_1 = require("./utils/mappers");
 /**
  * Drop the battery from an unreachable record. Resideo sends 0 there, and an
@@ -32,39 +33,53 @@ function withoutPlaceholderBattery(device) {
 /** Per-detector offline hold. One instance serves every detector. */
 class DeviceHold {
     #holdMs;
+    #trustMs;
     #now;
     #entries = new Map();
-    /** The clock is monotonic, so a host whose clock is set right cannot end a hold early or keep one. */
-    constructor(holdMs, now = () => performance.now()) {
+    /**
+     * `trustMs` is how old the last reachable record may be when the first
+     * unreachable report arrives. After a longer gap, nobody knows what happened in
+     * between. The clock is not the wall clock, so a host whose clock is set right
+     * cannot end a hold early or keep one.
+     */
+    constructor(holdMs, trustMs, now = clock_1.elapsedMs) {
         this.#holdMs = holdMs;
+        this.#trustMs = trustMs;
         this.#now = now;
     }
     /**
      * Remember a reachable record from before this process started, such as the
-     * one on a cached accessory, so a placeholder at boot can be held. Ignored
-     * once a live record exists or when the record is not reachable.
+     * one on a cached accessory, so a placeholder at boot can be held. `ageMs` is
+     * how old it is, because a restart must not make it new. Ignored once a live
+     * record exists or when the record is not reachable.
      */
-    seed(device) {
+    seed(device, ageMs) {
         if (!device || !(0, mappers_1.isDeviceActive)(device) || this.#entries.has(device.deviceID)) {
             return;
         }
-        this.#entries.set(device.deviceID, { trusted: device });
+        this.#entries.set(device.deviceID, { trusted: device, trustedAt: this.#now() - ageMs });
     }
     /** Filter one fresh body. Call for every body, from polls and from discovery. */
     apply(raw) {
         const entry = this.#entries.get(raw.deviceID) ?? {};
         this.#entries.set(raw.deviceID, entry);
+        const now = this.#now();
         if ((0, mappers_1.isDeviceActive)(raw)) {
             entry.trusted = raw;
+            entry.trustedAt = now;
             entry.unreachableSince = undefined;
             return { device: raw, isOfflineHeld: false };
         }
-        if (entry.trusted && raw.waterPresent === true) {
-            entry.trusted = { ...entry.trusted, waterPresent: true };
+        if (entry.unreachableSince === undefined) {
+            entry.unreachableSince = now;
+            if (now - (entry.trustedAt ?? now) >= this.#trustMs) {
+                entry.trusted = undefined;
+            }
         }
-        const now = this.#now();
-        entry.unreachableSince ??= now;
         const reported = withoutPlaceholderBattery(raw);
+        if (raw.waterPresent === true) {
+            entry.trusted = entry.trusted ? { ...entry.trusted, waterPresent: true } : reported;
+        }
         if (now - entry.unreachableSince >= this.#holdMs) {
             return { device: reported, isOfflineHeld: false };
         }

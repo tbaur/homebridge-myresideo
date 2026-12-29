@@ -24,6 +24,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.LeakSensorAccessory = void 0;
 exports.refuseReadings = refuseReadings;
 const utils_1 = require("../utils");
+const clock_1 = require("../utils/clock");
 /**
  * Clamp `value` into the range the characteristic itself advertises. HAP rejects
  * an out-of-range update with "characteristic was supplied illegal value" and
@@ -79,7 +80,7 @@ class LeakSensorAccessory {
     freezeService;
     options;
     defaultFreezeThreshold;
-    /** When the last record came from Resideo, or `undefined` before the first. By the monotonic clock. */
+    /** When the last record came from Resideo, or `undefined` before the first. By {@link elapsedMs}. */
     recordAt;
     /** When each service's reading was last confirmed, by the same clock. Absent means it is not known. */
     readingAt = new Map();
@@ -187,11 +188,11 @@ class LeakSensorAccessory {
         });
     }
     isCurrent(at) {
-        return at !== undefined && performance.now() - at < this.platform.readingLimitMs;
+        return at !== undefined && (0, clock_1.elapsedMs)() - at < this.platform.readingLimitMs;
     }
     /** The service's reading is what the last record says, so reads may answer with it. */
     confirm(service) {
-        this.readingAt.set(service, performance.now());
+        this.readingAt.set(service, (0, clock_1.elapsedMs)());
     }
     /** The service's reading is not known, so reads fail until a record confirms it. */
     forget(service) {
@@ -245,8 +246,11 @@ class LeakSensorAccessory {
             this.publish(state, alarmActive);
         }
         this.logCheckIn(device, latencyMs);
-        this.logActiveAlarms(device, alarmActive);
-        this.logObservedState(state);
+        if (source !== 'held' || state.online) {
+            // An unreachable record leaves the alarms out. During the hold, that does not mean that they cleared.
+            this.logActiveAlarms(device, alarmActive);
+        }
+        this.logObservedState(state, source);
         this.baselineEstablished = true;
     }
     /**
@@ -291,7 +295,7 @@ class LeakSensorAccessory {
         // An unreachable device's readings are stale, and an active alarm is a
         // condition the user should see; both are surfaced as a HomeKit fault.
         const offline = !state.online;
-        this.recordAt = performance.now();
+        this.recordAt = (0, clock_1.elapsedMs)();
         if (leak !== undefined) {
             this.leakService.updateCharacteristic(Characteristic.LeakDetected, leak
                 ? Characteristic.LeakDetected.LEAK_DETECTED
@@ -412,13 +416,15 @@ class LeakSensorAccessory {
      * platform logs a one-line boot state summary per device at startup, so
      * transitions are only reported here on later polls.
      */
-    logObservedState(state) {
+    logObservedState(state, source) {
         const prev = this.prev;
         const name = this.displayName;
         const { log } = this.platform;
         // A record that proves neither wet nor dry changes nothing, so it must not
         // log a leak as cleared.
         const leak = state.leak ?? prev?.leak;
+        // During the hold, an unreachable report is not believed yet.
+        const online = source === 'held' && prev ? prev.online : state.online;
         // Only after a baseline exists; the discovery-time observation is silent.
         if (this.baselineEstablished && prev !== undefined) {
             if (leak && !prev.leak) {
@@ -427,10 +433,10 @@ class LeakSensorAccessory {
             else if (!leak && prev.leak) {
                 log.info(`${name}: leak cleared`);
             }
-            if (!state.online && prev.online) {
+            if (!online && prev.online) {
                 log.info(`${name}: went offline`);
             }
-            else if (state.online && !prev.online) {
+            else if (online && !prev.online) {
                 log.info(`${name}: back online`);
             }
             if (state.lowBattery !== undefined) {
@@ -450,7 +456,7 @@ class LeakSensorAccessory {
                 }
             }
             if (leak !== prev.leak
-                || state.online !== prev.online
+                || online !== prev.online
                 || state.lowBattery !== prev.lowBattery
                 || state.freezing !== prev.freezing) {
                 this.platform.recordStateChange();
@@ -458,7 +464,7 @@ class LeakSensorAccessory {
         }
         this.prev = {
             leak,
-            online: state.online,
+            online,
             lowBattery: state.lowBattery,
             freezing: state.freezing,
         };
