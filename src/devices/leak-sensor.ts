@@ -35,6 +35,7 @@ import {
   knownLeakState,
   resolveFreezeThreshold,
 } from '../utils'
+import { elapsedMs } from '../utils/clock'
 import type ResideoPlatform from '../platform'
 
 /**
@@ -122,7 +123,7 @@ export class LeakSensorAccessory {
 
   private readonly options: LeakDetectorOptions
   private readonly defaultFreezeThreshold?: number
-  /** When the last record came from Resideo, or `undefined` before the first. By the monotonic clock. */
+  /** When the last record came from Resideo, or `undefined` before the first. By {@link elapsedMs}. */
   private recordAt?: number
   /** When each service's reading was last confirmed, by the same clock. Absent means it is not known. */
   private readonly readingAt = new Map<Service, number>()
@@ -248,12 +249,12 @@ export class LeakSensorAccessory {
   }
 
   private isCurrent(at: number | undefined): boolean {
-    return at !== undefined && performance.now() - at < this.platform.readingLimitMs
+    return at !== undefined && elapsedMs() - at < this.platform.readingLimitMs
   }
 
   /** The service's reading is what the last record says, so reads may answer with it. */
   private confirm(service: Service): void {
-    this.readingAt.set(service, performance.now())
+    this.readingAt.set(service, elapsedMs())
   }
 
   /** The service's reading is not known, so reads fail until a record confirms it. */
@@ -367,7 +368,7 @@ export class LeakSensorAccessory {
     // An unreachable device's readings are stale, and an active alarm is a
     // condition the user should see; both are surfaced as a HomeKit fault.
     const offline = !state.online
-    this.recordAt = performance.now()
+    this.recordAt = elapsedMs()
 
     if (leak !== undefined) {
       this.leakService.updateCharacteristic(

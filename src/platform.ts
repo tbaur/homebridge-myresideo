@@ -133,6 +133,13 @@ function savedMissingMs(accessory: PlatformAccessory): number | undefined {
   return typeof missingMs === 'number' && missingMs >= 0 && missingMs <= STALE_REMOVAL_MIN_MS ? missingMs : undefined
 }
 
+/** One detector that Resideo refused to report on in a poll. */
+interface Refusal {
+  deviceID: string
+  failure: SignInFailure
+  err: unknown
+}
+
 export default class ResideoPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof ServiceClass
   public readonly Characteristic: typeof CharacteristicClass
@@ -151,7 +158,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
    * accessory, so that a daily restart does not start the wait again.
    */
   private readonly pendingRemovals = new Map<string, number>()
-  /** Detectors whose own endpoint has answered since the last list. */
+  /** Detectors whose own endpoint has answered since the last list, and has not refused since. */
   private readonly answeredSinceList = new Set<string>()
   /**
    * When the last list that counts toward removal arrived, by the monotonic
@@ -207,7 +214,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     this.Service = api.hap.Service
     this.Characteristic = api.hap.Characteristic
     this.config = config
-    this.deviceHold = new DeviceHold(this.offlineHoldMs)
+    this.deviceHold = new DeviceHold(this.offlineHoldMs, this.readingLimitMs)
 
     const { errors, warnings } = validateConfig(config)
     for (const warning of warnings) {
@@ -341,17 +348,13 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     }
     if (accessory.context.leak === undefined) {
       // No leak state was ever saved, so the last record decides, once. A later
-      // record of an unreachable detector says dry even when this one says wet,
-      // so anything but dry is saved as `null`, which is not known.
-      const record = accessory.context.device as WaterLeakDetector | undefined
-      accessory.context.leak = record?.waterPresent === false ? false : null
+      // record of an unreachable detector says dry even when this one says wet.
+      // One that says neither is saved as `null`, which is not known.
+      const waterPresent: unknown = (accessory.context.device as WaterLeakDetector | undefined)?.waterPresent
+      accessory.context.leak = typeof waterPresent === 'boolean' ? waterPresent : null
     }
     this.accessories.push(accessory)
-    this.signals?.restore(
-      this.accessoryKey(accessory),
-      savedLeakState(accessory),
-      accessory.context.lowBattery === true,
-    )
+    this.restoreSignals(accessory)
     // The cache holds the last state this plugin showed, so a placeholder
     // record right after a restart can be held against it. After a longer gap
     // nobody knows what happened in between, so that state is not used.
@@ -360,6 +363,15 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     if (ageMs >= 0 && ageMs < this.readingLimitMs) {
       this.deviceHold.seed(accessory.context.device as WaterLeakDetector | undefined)
     }
+  }
+
+  /** Hand the saved state of an accessory to the PagerDuty signals. */
+  private restoreSignals(accessory: PlatformAccessory): void {
+    this.signals?.restore(
+      this.accessoryKey(accessory),
+      savedLeakState(accessory),
+      accessory.context.lowBattery === true,
+    )
   }
 
   private get offlineHoldMs(): number {
@@ -626,7 +638,12 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     let accessory = this.accessories.find(a => a.UUID === uuid)
     const isRenamed = accessory !== undefined && accessory.displayName !== displayName
     if (accessory) {
+      const isRepaired = this.accessoryKey(accessory) !== device.deviceID
       accessory.context.device = device
+      if (isRepaired) {
+        // The saved record had no deviceID, so the state saved next to it went by the UUID until now.
+        this.restoreSignals(accessory)
+      }
       // Persist locationId so a later empty-discovery outage can keep polling
       // from cache instead of waiting for a full locations payload to return.
       accessory.context.locationId = locationId
@@ -929,10 +946,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     let ok = 0
     let failed = 0
     let sawBody = false
-    let auth: SignInFailure | undefined
-    // One actionable auth/config error log per cycle so concurrent workers do
-    // not spam the same re-link message, while later cycles still surface it.
-    let loggedAuthFailureThisCycle = false
+    const refusals: Refusal[] = []
     const worker = async (): Promise<void> => {
       while (nextIndex < deviceIds.length) {
         if (this.stopped) {
@@ -968,30 +982,50 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
             this.log.debug(`No answer for ${handler.displayName}, which is missing from cloud: ${sanitizeError(err)}`)
             continue
           }
-          // Preserve HomeKit state on API failure. Transient / open-breaker
-          // misses stay at debug (myleviton pattern); circuit-breaker transitions
-          // are the operator-visible outage signal. Auth/config failures still
-          // surface once per cycle via handleError so re-link signaling is not
-          // demoted to debug after discovery has already succeeded. A thrown
-          // read leaves that detector's last signal contribution in place.
+          // Preserve HomeKit state on API failure. Every miss stays at debug
+          // here; circuit-breaker transitions are the operator-visible outage
+          // signal, and a refusal is judged when the cycle ends. A thrown read
+          // leaves that detector's last signal contribution in place.
           failed++
+          this.log.debug(`Polling skipped for ${handler.displayName}: ${sanitizeError(err)}`)
           const failure = signalFailureFrom(err)
-          if (failure && !auth) {
-            auth = failure
-            this.signals?.noteAuth(failure)
-          }
-          if (this.isActionablePollError(err) && !loggedAuthFailureThisCycle) {
-            loggedAuthFailureThisCycle = true
-            this.handleError('poll', err)
-          } else {
-            this.log.debug(`Polling skipped for ${handler.displayName}: ${sanitizeError(err)}`)
+          if (failure) {
+            refusals.push({ deviceID, failure, err })
           }
         }
       }
     }
 
     await Promise.all(Array.from({ length: workerCount }, () => worker()))
-    return { ok, failed, sawBody, auth }
+    return { ok, failed, sawBody, auth: this.judgeRefusals(refusals, ok > 0) }
+  }
+
+  /**
+   * Decide what the refusals of one poll cycle mean, and page and log a refused
+   * sign-in once.
+   *
+   * When Resideo let the same sign-in read another detector, a refused one may
+   * have left the account since the last list. That list is then read again
+   * before anything pages. A detector that it still has and that is refused
+   * again pages. One that it leaves out is missing, and its refusals do not count.
+   */
+  private judgeRefusals(refusals: readonly Refusal[], isSignInAccepted: boolean): SignInFailure | undefined {
+    let auth: SignInFailure | undefined
+    let needsList = false
+    for (const { deviceID, failure, err } of refusals) {
+      if (isSignInAccepted && this.answeredSinceList.delete(deviceID)) {
+        needsList = true
+      } else if (!auth) {
+        auth = failure
+        this.signals?.noteAuth(failure)
+        this.handleError('poll', err)
+      }
+    }
+    if (needsList) {
+      this.discoveryAttempt = 0
+      this.scheduleDiscoveryRetry()
+    }
+    return auth
   }
 
   /**
@@ -1083,19 +1117,6 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
       return
     }
     this.log.error(`[${context}] ${sanitizeError(err)}`)
-  }
-
-  /**
-   * Errors that must stay visible at error level during polling (re-link /
-   * credentials / permissions). Transient API outages are not included.
-   */
-  private isActionablePollError(err: unknown): boolean {
-    return (
-      err instanceof RefreshTokenInvalidError
-      || err instanceof AuthenticationError
-      || err instanceof ForbiddenError
-      || err instanceof ConfigurationError
-    )
   }
 
   /** Diagnostics heartbeat interval in milliseconds (0 when disabled). */

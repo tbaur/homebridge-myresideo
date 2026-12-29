@@ -24,6 +24,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.LeakSensorAccessory = void 0;
 exports.refuseReadings = refuseReadings;
 const utils_1 = require("../utils");
+const clock_1 = require("../utils/clock");
 /**
  * Clamp `value` into the range the characteristic itself advertises. HAP rejects
  * an out-of-range update with "characteristic was supplied illegal value" and
@@ -79,7 +80,7 @@ class LeakSensorAccessory {
     freezeService;
     options;
     defaultFreezeThreshold;
-    /** When the last record came from Resideo, or `undefined` before the first. By the monotonic clock. */
+    /** When the last record came from Resideo, or `undefined` before the first. By {@link elapsedMs}. */
     recordAt;
     /** When each service's reading was last confirmed, by the same clock. Absent means it is not known. */
     readingAt = new Map();
@@ -187,11 +188,11 @@ class LeakSensorAccessory {
         });
     }
     isCurrent(at) {
-        return at !== undefined && performance.now() - at < this.platform.readingLimitMs;
+        return at !== undefined && (0, clock_1.elapsedMs)() - at < this.platform.readingLimitMs;
     }
     /** The service's reading is what the last record says, so reads may answer with it. */
     confirm(service) {
-        this.readingAt.set(service, performance.now());
+        this.readingAt.set(service, (0, clock_1.elapsedMs)());
     }
     /** The service's reading is not known, so reads fail until a record confirms it. */
     forget(service) {
@@ -291,7 +292,7 @@ class LeakSensorAccessory {
         // An unreachable device's readings are stale, and an active alarm is a
         // condition the user should see; both are surfaced as a HomeKit fault.
         const offline = !state.online;
-        this.recordAt = performance.now();
+        this.recordAt = (0, clock_1.elapsedMs)();
         if (leak !== undefined) {
             this.leakService.updateCharacteristic(Characteristic.LeakDetected, leak
                 ? Characteristic.LeakDetected.LEAK_DETECTED

@@ -15,6 +15,7 @@
  */
 
 import type { WaterLeakDetector } from './types'
+import { elapsedMs } from './utils/clock'
 import { isDeviceActive } from './utils/mappers'
 
 /** What callers should apply for one detector body. */
@@ -34,6 +35,8 @@ interface HoldEntry {
    * unreachable record says so, because only a reachable one can end a leak.
    */
   trusted?: WaterLeakDetector
+  /** When that record arrived. */
+  trustedAt?: number
   /** When the first unreachable report in the current run arrived. */
   unreachableSince?: number
 }
@@ -53,12 +56,19 @@ export function withoutPlaceholderBattery(device: WaterLeakDetector): WaterLeakD
 /** Per-detector offline hold. One instance serves every detector. */
 export class DeviceHold {
   readonly #holdMs: number
+  readonly #trustMs: number
   readonly #now: () => number
   readonly #entries = new Map<string, HoldEntry>()
 
-  /** The clock is monotonic, so a host whose clock is set right cannot end a hold early or keep one. */
-  constructor(holdMs: number, now: () => number = () => performance.now()) {
+  /**
+   * `trustMs` is how old the last reachable record may be when the first
+   * unreachable report arrives. After a longer gap, nobody knows what happened in
+   * between. The clock is not the wall clock, so a host whose clock is set right
+   * cannot end a hold early or keep one.
+   */
+  constructor(holdMs: number, trustMs: number, now: () => number = elapsedMs) {
     this.#holdMs = holdMs
+    this.#trustMs = trustMs
     this.#now = now
   }
 
@@ -71,7 +81,7 @@ export class DeviceHold {
     if (!device || !isDeviceActive(device) || this.#entries.has(device.deviceID)) {
       return
     }
-    this.#entries.set(device.deviceID, { trusted: device })
+    this.#entries.set(device.deviceID, { trusted: device, trustedAt: this.#now() })
   }
 
   /** Filter one fresh body. Call for every body, from polls and from discovery. */
@@ -79,17 +89,23 @@ export class DeviceHold {
     const entry = this.#entries.get(raw.deviceID) ?? {}
     this.#entries.set(raw.deviceID, entry)
 
+    const now = this.#now()
     if (isDeviceActive(raw)) {
       entry.trusted = raw
+      entry.trustedAt = now
       entry.unreachableSince = undefined
       return { device: raw, isOfflineHeld: false }
     }
 
+    if (entry.unreachableSince === undefined) {
+      entry.unreachableSince = now
+      if (now - (entry.trustedAt ?? now) >= this.#trustMs) {
+        entry.trusted = undefined
+      }
+    }
     if (entry.trusted && raw.waterPresent === true) {
       entry.trusted = { ...entry.trusted, waterPresent: true }
     }
-    const now = this.#now()
-    entry.unreachableSince ??= now
     const reported = withoutPlaceholderBattery(raw)
     if (now - entry.unreachableSince >= this.#holdMs) {
       return { device: reported, isOfflineHeld: false }

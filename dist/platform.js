@@ -82,7 +82,7 @@ class ResideoPlatform {
      * accessory, so that a daily restart does not start the wait again.
      */
     pendingRemovals = new Map();
-    /** Detectors whose own endpoint has answered since the last list. */
+    /** Detectors whose own endpoint has answered since the last list, and has not refused since. */
     answeredSinceList = new Set();
     /**
      * When the last list that counts toward removal arrived, by the monotonic
@@ -133,7 +133,7 @@ class ResideoPlatform {
         this.Service = api.hap.Service;
         this.Characteristic = api.hap.Characteristic;
         this.config = config;
-        this.deviceHold = new device_hold_1.DeviceHold(this.offlineHoldMs);
+        this.deviceHold = new device_hold_1.DeviceHold(this.offlineHoldMs, this.readingLimitMs);
         const { errors, warnings } = (0, utils_1.validateConfig)(config);
         for (const warning of warnings) {
             this.log.warn(warning);
@@ -252,13 +252,13 @@ class ResideoPlatform {
         }
         if (accessory.context.leak === undefined) {
             // No leak state was ever saved, so the last record decides, once. A later
-            // record of an unreachable detector says dry even when this one says wet,
-            // so anything but dry is saved as `null`, which is not known.
-            const record = accessory.context.device;
-            accessory.context.leak = record?.waterPresent === false ? false : null;
+            // record of an unreachable detector says dry even when this one says wet.
+            // One that says neither is saved as `null`, which is not known.
+            const waterPresent = accessory.context.device?.waterPresent;
+            accessory.context.leak = typeof waterPresent === 'boolean' ? waterPresent : null;
         }
         this.accessories.push(accessory);
-        this.signals?.restore(this.accessoryKey(accessory), savedLeakState(accessory), accessory.context.lowBattery === true);
+        this.restoreSignals(accessory);
         // The cache holds the last state this plugin showed, so a placeholder
         // record right after a restart can be held against it. After a longer gap
         // nobody knows what happened in between, so that state is not used.
@@ -267,6 +267,10 @@ class ResideoPlatform {
         if (ageMs >= 0 && ageMs < this.readingLimitMs) {
             this.deviceHold.seed(accessory.context.device);
         }
+    }
+    /** Hand the saved state of an accessory to the PagerDuty signals. */
+    restoreSignals(accessory) {
+        this.signals?.restore(this.accessoryKey(accessory), savedLeakState(accessory), accessory.context.lowBattery === true);
     }
     get offlineHoldMs() {
         const configured = this.config.options?.offlineHoldMinutes;
@@ -514,7 +518,12 @@ class ResideoPlatform {
         let accessory = this.accessories.find(a => a.UUID === uuid);
         const isRenamed = accessory !== undefined && accessory.displayName !== displayName;
         if (accessory) {
+            const isRepaired = this.accessoryKey(accessory) !== device.deviceID;
             accessory.context.device = device;
+            if (isRepaired) {
+                // The saved record had no deviceID, so the state saved next to it went by the UUID until now.
+                this.restoreSignals(accessory);
+            }
             // Persist locationId so a later empty-discovery outage can keep polling
             // from cache instead of waiting for a full locations payload to return.
             accessory.context.locationId = locationId;
@@ -799,10 +808,7 @@ class ResideoPlatform {
         let ok = 0;
         let failed = 0;
         let sawBody = false;
-        let auth;
-        // One actionable auth/config error log per cycle so concurrent workers do
-        // not spam the same re-link message, while later cycles still surface it.
-        let loggedAuthFailureThisCycle = false;
+        const refusals = [];
         const worker = async () => {
             while (nextIndex < deviceIds.length) {
                 if (this.stopped) {
@@ -839,30 +845,49 @@ class ResideoPlatform {
                         this.log.debug(`No answer for ${handler.displayName}, which is missing from cloud: ${(0, utils_1.sanitizeError)(err)}`);
                         continue;
                     }
-                    // Preserve HomeKit state on API failure. Transient / open-breaker
-                    // misses stay at debug (myleviton pattern); circuit-breaker transitions
-                    // are the operator-visible outage signal. Auth/config failures still
-                    // surface once per cycle via handleError so re-link signaling is not
-                    // demoted to debug after discovery has already succeeded. A thrown
-                    // read leaves that detector's last signal contribution in place.
+                    // Preserve HomeKit state on API failure. Every miss stays at debug
+                    // here; circuit-breaker transitions are the operator-visible outage
+                    // signal, and a refusal is judged when the cycle ends. A thrown read
+                    // leaves that detector's last signal contribution in place.
                     failed++;
+                    this.log.debug(`Polling skipped for ${handler.displayName}: ${(0, utils_1.sanitizeError)(err)}`);
                     const failure = (0, resideo_signals_1.signalFailureFrom)(err);
-                    if (failure && !auth) {
-                        auth = failure;
-                        this.signals?.noteAuth(failure);
-                    }
-                    if (this.isActionablePollError(err) && !loggedAuthFailureThisCycle) {
-                        loggedAuthFailureThisCycle = true;
-                        this.handleError('poll', err);
-                    }
-                    else {
-                        this.log.debug(`Polling skipped for ${handler.displayName}: ${(0, utils_1.sanitizeError)(err)}`);
+                    if (failure) {
+                        refusals.push({ deviceID, failure, err });
                     }
                 }
             }
         };
         await Promise.all(Array.from({ length: workerCount }, () => worker()));
-        return { ok, failed, sawBody, auth };
+        return { ok, failed, sawBody, auth: this.judgeRefusals(refusals, ok > 0) };
+    }
+    /**
+     * Decide what the refusals of one poll cycle mean, and page and log a refused
+     * sign-in once.
+     *
+     * When Resideo let the same sign-in read another detector, a refused one may
+     * have left the account since the last list. That list is then read again
+     * before anything pages. A detector that it still has and that is refused
+     * again pages. One that it leaves out is missing, and its refusals do not count.
+     */
+    judgeRefusals(refusals, isSignInAccepted) {
+        let auth;
+        let needsList = false;
+        for (const { deviceID, failure, err } of refusals) {
+            if (isSignInAccepted && this.answeredSinceList.delete(deviceID)) {
+                needsList = true;
+            }
+            else if (!auth) {
+                auth = failure;
+                this.signals?.noteAuth(failure);
+                this.handleError('poll', err);
+            }
+        }
+        if (needsList) {
+            this.discoveryAttempt = 0;
+            this.scheduleDiscoveryRetry();
+        }
+        return auth;
     }
     /**
      * Record the detectors a non-empty locations list just returned.
@@ -941,16 +966,6 @@ class ResideoPlatform {
             return;
         }
         this.log.error(`[${context}] ${(0, utils_1.sanitizeError)(err)}`);
-    }
-    /**
-     * Errors that must stay visible at error level during polling (re-link /
-     * credentials / permissions). Transient API outages are not included.
-     */
-    isActionablePollError(err) {
-        return (err instanceof errors_1.RefreshTokenInvalidError
-            || err instanceof errors_1.AuthenticationError
-            || err instanceof errors_1.ForbiddenError
-            || err instanceof errors_1.ConfigurationError);
     }
     /** Diagnostics heartbeat interval in milliseconds (0 when disabled). */
     diagnosticsIntervalMs() {

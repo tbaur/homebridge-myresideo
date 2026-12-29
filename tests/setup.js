@@ -8,6 +8,8 @@
  * Ensures a sandboxed environment so no real network calls can be made.
  */
 
+const os = require('node:os')
+
 const nock = require('nock')
 
 if (process.env.NODE_ENV !== 'test') {
@@ -22,6 +24,8 @@ beforeAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  // Fake timers do not cover the uptime of the host, so let it follow the clock that they do cover.
+  jest.spyOn(os, 'uptime').mockImplementation(() => performance.now() / 1000)
 })
 
 afterEach(() => {

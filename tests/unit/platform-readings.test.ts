@@ -38,11 +38,14 @@ jest.mock('node:fs', () => ({
   }),
 }))
 
+import os from 'node:os'
+
 import { ResideoApiClient, TokenManager } from '../../src/api'
 import { ForbiddenError, NetworkError, RefreshTokenInvalidError } from '../../src/errors'
 import ResideoPlatform from '../../src/platform'
 import {
   SIGNAL_AUTH_FAILED,
+  SIGNAL_CLOUD_OFFLINE,
   SIGNAL_DETECTOR_OFFLINE,
   SIGNAL_LEAK,
   SIGNAL_LOW_BATTERY,
@@ -341,6 +344,27 @@ describe('a Resideo outage', () => {
     expect(readings(accessory)).toEqual(NOTHING_KNOWN)
   })
 
+  it('counts the time that the host was asleep', async () => {
+    const { accessory } = await launch()
+    // On Linux, no timer and no other monotonic clock moves while the host sleeps.
+    jest.spyOn(os, 'uptime').mockReturnValue((performance.now() + 8 * HOUR) / 1000)
+    expect(readings(accessory)).toEqual(NOTHING_KNOWN)
+
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(readings(accessory)).toEqual(ALL_CLEAR)
+  })
+
+  it('does not come back when the first record after a long outage says unreachable', async () => {
+    const { accessory } = await launch()
+    mockGetDetector.mockRejectedValue(new NetworkError('down'))
+    await jest.advanceTimersByTimeAsync(5 * HOUR)
+    expect(readings(accessory)).toEqual(NOTHING_KNOWN)
+
+    mockGetDetector.mockResolvedValue(unreachable())
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(readings(accessory)).toEqual(NOTHING_KNOWN)
+  })
+
   it('does not keep an old leak on for good', async () => {
     mockGetDetector.mockResolvedValue(healthy({ waterPresent: true }))
     const { accessory } = await launch()
@@ -482,6 +506,7 @@ describe('a leak page', () => {
 
   it.each([
     ['is damaged', { device: unreachable(), leak: 'false' }],
+    ['is lost, because the whole record is damaged', { device: {} }],
     ['was never saved and the last record says wet', { device: healthy({ waterPresent: true }) }],
   ])('stays open, also after another restart, when the saved leak state %s', async (_label, context) => {
     mockPages.set(SIGNAL_LEAK, true)
@@ -499,10 +524,14 @@ describe('a leak page', () => {
   it.each([
     ['was offline before its leak state could be saved', restored({ device: unreachable({ deviceID: 'dev-2' }), locationId: 1 }, 'dev-2')],
     ['is new and was never reachable', undefined],
+    ['is offline and its whole record is damaged', restored({ device: {}, locationId: 1 }, 'dev-2')],
+    ['was last known dry and its record is damaged', restored({ device: {}, locationId: 1, leak: false }, 'dev-2')],
   ])('clears, and opens for the next leak, while another detector %s', async (_label, alsoCached) => {
     const quiet = unreachable({ deviceID: 'dev-2' })
     answerWith(healthy({ waterPresent: true }), quiet)
     await launch({ alsoCached, config: paged })
+    // Past the hold: until then, nobody knows if the other detector is really unreachable.
+    await jest.advanceTimersByTimeAsync(12 * MINUTE)
     expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
 
     answerWith(healthy(), quiet)
@@ -511,6 +540,21 @@ describe('a leak page', () => {
 
     answerWith(healthy({ waterPresent: true }), quiet)
     await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+  })
+
+  it.each([
+    ['its saved state says so', { device: unreachable({ deviceID: 'dev-2' }), leak: true }],
+    ['its saved state says so and its record is damaged', { device: {}, leak: true }],
+    ['the last record from an earlier version says so', { device: healthy({ deviceID: 'dev-2', waterPresent: true }) }],
+  ])('stays open for an offline detector that was last known wet, when another leak ends and %s', async (_label, context) => {
+    const wet = unreachable({ deviceID: 'dev-2' })
+    answerWith(healthy({ waterPresent: true }), wet)
+    await launch({ alsoCached: restored({ ...context, locationId: 1 }, 'dev-2'), config: paged })
+    await jest.advanceTimersByTimeAsync(20 * MINUTE)
+
+    answerWith(healthy(), wet)
+    await jest.advanceTimersByTimeAsync(20 * MINUTE)
     expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
   })
 
@@ -603,10 +647,13 @@ describe('a low-battery page', () => {
   const low = healthy({ batteryRemaining: 10 })
   const replaced = healthy({ batteryRemaining: 100 })
 
-  it('clears when the battery is replaced, while another detector has been offline since before a restart', async () => {
+  it.each([
+    ['its last record', unreachable({ deviceID: 'dev-2' })],
+    ['a damaged record', {}],
+  ])('clears when the battery is replaced, while another detector is offline since before a restart with %s', async (_label, record) => {
     const quiet = unreachable({ deviceID: 'dev-2' })
     answerWith(low, quiet)
-    await launch({ alsoCached: restored({ device: quiet, locationId: 1, leak: false }, 'dev-2'), config: paged })
+    await launch({ alsoCached: restored({ device: record, locationId: 1, leak: false }, 'dev-2'), config: paged })
     expect(mockPages.get(SIGNAL_LOW_BATTERY)).toBe(true)
 
     answerWith(replaced, quiet)
@@ -629,6 +676,83 @@ describe('a low-battery page', () => {
     answerWith(replaced)
     await jest.advanceTimersByTimeAsync(2 * MINUTE)
     expect(mockPages.get(SIGNAL_LOW_BATTERY)).toBe(false)
+  })
+})
+
+describe('a cloud-offline page', () => {
+  it('stays open across a restart while every detector is offline, until one is back', async () => {
+    const other = unreachable({ deviceID: 'dev-2' })
+    mockPages.set(SIGNAL_CLOUD_OFFLINE, true)
+    answerWith(unreachable(), other)
+    await launch({
+      cached: restored({ device: unreachable(), locationId: 1 }),
+      alsoCached: restored({ device: other, locationId: 1 }, 'dev-2'),
+      config: paged,
+    })
+    for (let minute = 0; minute < 20; minute++) {
+      expect(mockPages.get(SIGNAL_CLOUD_OFFLINE)).toBe(true)
+      await jest.advanceTimersByTimeAsync(MINUTE)
+    }
+
+    answerWith(healthy(), other)
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_CLOUD_OFFLINE)).toBe(false)
+  })
+})
+
+describe('an auth-failed page', () => {
+  const REFUSAL = new ForbiddenError('refused')
+  const refuse = (...deviceIDs: string[]): void => {
+    mockGetDetector.mockImplementation(async (deviceID: string) => {
+      if (deviceIDs.includes(deviceID)) {
+        throw REFUSAL
+      }
+      return healthy({ deviceID })
+    })
+  }
+
+  beforeEach(() => {
+    answerWith(healthy(), healthy({ deviceID: 'dev-2' }))
+  })
+
+  it('does not open for a detector that leaves the account, and the detector is removed a day later', async () => {
+    const { unregister, log } = await launch({ config: paged })
+    listOf(healthy())
+    refuse('dev-2')
+    for (let minute = 0; minute < 10; minute++) {
+      await jest.advanceTimersByTimeAsync(MINUTE)
+      expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(false)
+    }
+    expect(log.error).not.toHaveBeenCalled()
+
+    await jest.advanceTimersByTimeAsync(25 * HOUR)
+    expect(unregister).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens for a detector that is refused while the list still has it, and clears when it is let in', async () => {
+    await launch({ config: paged })
+    refuse('dev-2')
+    await jest.advanceTimersByTimeAsync(3 * MINUTE)
+    const lists = mockGetLocations.mock.calls.length
+    for (let minute = 0; minute < 10; minute++) {
+      expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(true)
+      await jest.advanceTimersByTimeAsync(MINUTE)
+    }
+    // One more list settled it. The next polls do not ask for it again.
+    expect(lists).toBe(2)
+    expect(mockGetLocations).toHaveBeenCalledTimes(2)
+
+    refuse()
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(false)
+  })
+
+  it('opens at the first poll that no detector answers', async () => {
+    await launch({ config: paged })
+    refuse('dev-1', 'dev-2')
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+
+    expect(mockPages.get(SIGNAL_AUTH_FAILED)).toBe(true)
   })
 })
 

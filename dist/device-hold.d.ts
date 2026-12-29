@@ -32,8 +32,13 @@ export declare function withoutPlaceholderBattery(device: WaterLeakDetector): Wa
 /** Per-detector offline hold. One instance serves every detector. */
 export declare class DeviceHold {
     #private;
-    /** The clock is monotonic, so a host whose clock is set right cannot end a hold early or keep one. */
-    constructor(holdMs: number, now?: () => number);
+    /**
+     * `trustMs` is how old the last reachable record may be when the first
+     * unreachable report arrives. After a longer gap, nobody knows what happened in
+     * between. The clock is not the wall clock, so a host whose clock is set right
+     * cannot end a hold early or keep one.
+     */
+    constructor(holdMs: number, trustMs: number, now?: () => number);
     /**
      * Remember a reachable record from before this process started, such as the
      * one on a cached accessory, so a placeholder at boot can be held. Ignored

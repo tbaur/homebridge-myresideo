@@ -52,11 +52,12 @@ export declare function signalFailureFrom(error: unknown): SignInFailure | undef
  *
  * A body that says leak or low battery pages immediately. Offline pages when
  * settle runs. If every published detector is offline, that is a cloud problem
- * and pages cloud-offline instead of detector-offline. A clear is written only
- * when every detector still published is known not to have the condition. A
- * detector that was not read keeps its last reading, and one that was never read
- * is not known. An empty cloud list and a thrown read are therefore not a clear.
- * Shutdown closes the writer and leaves every row as it was.
+ * and pages cloud-offline instead of detector-offline. A clear waits until every
+ * detector still published is known not to have the condition, with one exception
+ * for a leak, see {@link ResideoSignals.settle}. A detector that was not read
+ * keeps its last reading, and one that was never read is not known. An empty
+ * cloud list and a thrown read are therefore not a clear. Shutdown closes the
+ * writer and leaves every row as it was.
  */
 export declare class ResideoSignals {
     #private;
@@ -73,7 +74,7 @@ export declare class ResideoSignals {
      *
      * Does not write. A page that is open for it then stays open until a record
      * says that the condition is over. `undefined` means that the leak state is
-     * not known, which also keeps a page open. A battery page is not worth that.
+     * not known, see {@link settle}. A battery page is not worth that.
      */
     restore(deviceId: string, leak: boolean | undefined, lowBattery?: boolean): void;
     /**
@@ -99,6 +100,11 @@ export declare class ResideoSignals {
      * Raise or clear each house signal from what is known about every published
      * detector. Zero published detectors is a real clear: the last one was
      * removed, which is not an empty cloud list.
+     *
+     * A detector whose record does not say if it is wet can be what an open leak
+     * page from before a restart is about, so it keeps that page open. It does not
+     * keep a leak of this run from ending, or the next leak would not page. If it
+     * is wet after all, its next record that says so pages again.
      */
     settle(publishedIds: readonly string[]): void;
     /**

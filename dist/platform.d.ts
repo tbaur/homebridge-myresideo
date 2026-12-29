@@ -28,7 +28,7 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      * accessory, so that a daily restart does not start the wait again.
      */
     private readonly pendingRemovals;
-    /** Detectors whose own endpoint has answered since the last list. */
+    /** Detectors whose own endpoint has answered since the last list, and has not refused since. */
     private readonly answeredSinceList;
     /**
      * When the last list that counts toward removal arrived, by the monotonic
@@ -98,6 +98,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
     get readingLimitMs(): number;
     /** Restore an accessory from the Homebridge cache. */
     configureAccessory(accessory: PlatformAccessory): void;
+    /** Hand the saved state of an accessory to the PagerDuty signals. */
+    private restoreSignals;
     private get offlineHoldMs();
     private get refreshRateMs();
     private discoverDevices;
@@ -182,6 +184,16 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      */
     private pollAll;
     /**
+     * Decide what the refusals of one poll cycle mean, and page and log a refused
+     * sign-in once.
+     *
+     * When Resideo let the same sign-in read another detector, a refused one may
+     * have left the account since the last list. That list is then read again
+     * before anything pages. A detector that it still has and that is refused
+     * again pages. One that it leaves out is missing, and its refusals do not count.
+     */
+    private judgeRefusals;
+    /**
      * Record the detectors a non-empty locations list just returned.
      *
      * Auth stays as it was. The poll that follows this list clears it only
@@ -201,11 +213,6 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      */
     private publishedDetectorIds;
     private handleError;
-    /**
-     * Errors that must stay visible at error level during polling (re-link /
-     * credentials / permissions). Transient API outages are not included.
-     */
-    private isActionablePollError;
     /** Diagnostics heartbeat interval in milliseconds (0 when disabled). */
     private diagnosticsIntervalMs;
     /** Effective polling cadence in seconds (mirrors refreshRateMs clamping). */
