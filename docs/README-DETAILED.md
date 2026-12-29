@@ -99,12 +99,12 @@ A tile that says "no leak" or "no freeze" must mean that a detector said so rece
 | Homebridge has just started, and Resideo has not answered yet | No Response. The state from before the restart is not shown as current. |
 | The config is invalid, or Resideo refuses the account link | No Response until that is corrected |
 | Resideo stops answering | The last state for the length of the [offline hold](#offline-hold), then No Response. The time is never shorter than 5 minutes, or than two polls and their retries, so one missed poll changes nothing. |
-| Resideo says the detector is unreachable | The last state for the length of the offline hold, then No Response with a fault. If the record itself says wet, the leak is shown. |
+| Resideo says the detector is unreachable | The last state for the length of the offline hold, then No Response with a fault. If the record itself says wet, the leak is shown, and a later dry record from the same unreachable detector does not end it during the hold. |
 | The detector last checked in more than 2 days ago | The same as unreachable. Detectors upload one to three times a day, so at least one upload is missing. |
 | The record has no water state, or no temperature | No Response for that sensor, after the last value it had is too old |
-| Resideo's list leaves a detector out | No Response until a list includes it again |
+| Resideo's list leaves a detector out | The plugin asks for that detector directly. Its live state if it answers, and otherwise No Response. |
 
-The tile recovers on the next poll that gets an answer. A detector that dries out while Resideo cannot reach it is not reported dry until Resideo can.
+The tile recovers on the next poll that gets an answer. A detector that dries out while Resideo cannot reach it is not reported dry until Resideo can. These times are measured as elapsed time, so a clock that is set right after a power cut does not make a working tile show No Response.
 
 ## Polling and check-in
 
@@ -118,7 +118,7 @@ When `lastCheckin` advances, the plugin logs a one-line summary prefixed with th
 
 During a Resideo cloud incident, the API can answer normally but report detectors as unreachable with a battery of 0%, and drop their readings and alarms. The detectors are fine, and the next poll or two returns the real record. `offlineHoldMinutes` (default 10) sets how long an unreachable report must last before the plugin believes it.
 
-During the hold, HomeKit keeps the detector's last trusted state: online, battery, temperature, humidity and alarms. Leak state is never held, so a leak still shows and pages at once. The log does not report the detector offline, and PagerDuty does not page.
+During the hold, HomeKit keeps the detector's last trusted state: online, battery, temperature, humidity and alarms. A leak still shows and pages at once, and it then stays until a reachable record says dry. The log does not report the detector offline, and PagerDuty does not page.
 
 If the report lasts past the hold, the detector shows No Response and a fault, with no battery reading, because the 0% in that record is not a real reading. The hold also works across a short restart: the plugin holds against the state it last saved in the Homebridge accessory cache, if it read that state within the time above. After a longer stop, that state is too old to use.
 
@@ -128,7 +128,9 @@ Discovery runs at startup and finds every water leak detector across all locatio
 
 A failure at startup is retried with capped backoff (up to 5 minutes between attempts) instead of leaving the plugin inert until a restart. Only two answers stop the retries, because you have to change the config for either: Resideo says that the refresh token is no longer valid, or that the Consumer Key or Secret is wrong.
 
-If Resideo returns an empty or partial device list during a cloud outage, the plugin keeps cached accessories and keeps retrying discovery. A detector is removed only after it is missing from every **non-empty** list for 24 hours, while the platform is stable (not degraded, breaker closed). A long incident cannot wipe HomeKit. Until then its tile shows No Response. To remove it sooner, delete the accessory from the cache in the Homebridge UI.
+If Resideo returns an empty or partial device list during a cloud outage, the plugin keeps cached accessories and keeps retrying discovery. When a list leaves a detector out, the plugin also asks for that detector directly. While it answers, it stays in HomeKit with its live state.
+
+A detector is removed only after it has been missing for 24 hours: every list left it out, and it did not answer when it was asked directly. Only the time between two good lists counts. An empty list, a list with an entry that cannot be read, a failed request, and a platform that is unstable (breaker open, sign-in failing, or every poll failing) add no time. The time is saved, so restarting Homebridge does not start the wait again. If the detector is in a list again or answers, the wait starts over. A long incident cannot wipe HomeKit. Until it is removed, its tile shows No Response. To remove it sooner, delete the accessory from the cache in the Homebridge UI.
 
 Restart Homebridge to pick up a detector you just added to the Honeywell Home account.
 
@@ -170,11 +172,12 @@ Each condition below then opens a PagerDuty alert while it is present, and resol
 
 How the signals behave:
 
-- `leak` follows `waterPresent` on a detector body Resideo just returned. A dry reading from an unreachable detector, or a body with no `waterPresent`, does not clear it. The summary is "A water leak detector is wet."
+- `leak` follows `waterPresent` on a detector body Resideo just returned. Only a dry reading from a detector that Resideo can reach clears it. A dry reading from an unreachable detector, or a body with no `waterPresent`, does not. The plugin saves the last leak state that each detector proved, so this also holds after a restart or a power cut. The summary is "A water leak detector is wet."
 - `detector-offline` follows a body that says the detector is not alive, is offline, or has not checked in (or last did so more than 2 days ago), once that report has lasted past the [offline hold](#offline-hold). A thrown request is not offline. Omitted reachability fields are online. If two or more detectors are published and every one of them is offline, that is treated as a Resideo problem: `cloud-offline` pages instead, and `detector-offline` stays clear. The summary is "A water leak detector is offline."
-- `low-battery` follows a reported battery at or below 15%. A missing battery stays clear. The battery on an unreachable record is not a reading, so it stays clear too. The summary is "A water leak detector battery is low."
-- `leak` and `low-battery` page as soon as one body says so. `detector-offline` and the all-offline case of `cloud-offline` are decided at the end of each poll. It clears only when every detector still in HomeKit was part of that read and none of them still have it. A detector omitted from the list, including one waiting out stale-removal, blocks the clear.
-- An empty device list does not clear those three signals and does not count as reaching Resideo. A detector restored from the Homebridge cache does not page until a new body arrives.
+- `low-battery` follows a reported battery at or below 15%. A missing battery on a reachable detector is not low. The battery on an unreachable record is not a reading, so it neither raises the signal nor clears it: when a low battery dies, the page stays open. The summary is "A water leak detector battery is low."
+- `leak` and `low-battery` page as soon as one body says so. `detector-offline` and the all-offline case of `cloud-offline` are decided at the end of each poll. Each of them clears only when every detector still in HomeKit is known not to have the condition. A detector that was not read keeps its last known state. After a restart, a detector that has not been read, or that is still inside the offline hold, is not known, so it does not clear a page. If a detector was offline before its leak state could ever be saved, the leak page of another detector stays open until that detector is back or is removed from HomeKit.
+- A detector that waits for [removal](#discovery-and-stale-removal) and was last known dry does not stop a page from clearing. One that was last known wet keeps the leak page open until it is removed. A refusal for a detector that the list leaves out does not turn on `auth-failed`.
+- An empty device list does not clear those three signals and does not count as reaching Resideo. After a restart, a detector that was last known wet still counts as wet. Offline and low battery page only once a new body arrives.
 - `auth-failed` turns on when Resideo rejects the account link, refuses this developer app (HTTP 403), or rejects the Consumer Key or Secret. Each case uses its own sentence. A 404, a 429, a network timeout, an open circuit breaker, and a 401 that the client is about to refresh do not turn this on. The diagnostics cooldown of the same name does not turn this on. A locations list does not clear it while the device poll that follows is still running. That poll clears it only when the poll itself does not see a stopped sign-in.
 - `cloud-offline` turns on only after 5 minutes with no detector body, counted from launch and again from the start of a later outage. Later failures do not extend a timer that is already running. It stays off while `auth-failed` is on. If the signal file cannot take the write when the five minutes elapse, the plugin tries again while the outage continues. The summary is "Homebridge has not reached Resideo for 5 minutes. Leak detector state in HomeKit may be stale." When Resideo answers but reports every detector offline past the hold, the summary is "Resideo reports every water leak detector offline. This is most likely a Resideo cloud problem."
 - At startup the plugin logs one line, `homebridge-pagerduty support is enabled (leak, detector-offline, low-battery, auth-failed, cloud-offline)`, before the first request. The line is logged once, and it is not logged when the setting is off or when startup validation failed.
@@ -189,7 +192,7 @@ Summaries are fixed sentences. They do not include a detector name, an account, 
 2. **Re-link if prompted.** A "refresh token invalid" log message means you need to link the account again. See [AUTH.md](AUTH.md).
 3. **Check the Honeywell Home app.** Detectors must be online there.
 4. **HomeKit looks stale.** The plugin can poll more often than the detector uploads. Check `lastCheckin` in the per-check-in log line.
-5. **A detector vanished after an outage.** It should not, unless every non-empty list left it out for 24 hours. Check for circuit-breaker OPEN and empty-discovery retries.
+5. **A detector vanished after an outage.** It should not, unless every list left it out and it did not answer for 24 hours. Check for circuit-breaker OPEN and empty-discovery retries.
 6. **A tile shows No Response.** The plugin does not know the detector's state right now. See [When the state is not known](#when-the-state-is-not-known), and check that the detector is online in the Honeywell Home app.
 7. **Restart Homebridge** after any config change, and after you add a detector to the account.
 

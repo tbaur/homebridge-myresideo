@@ -31,7 +31,7 @@ This document summarizes how secure, reliable, maintainable, and serviceable the
 | **Request Timeouts** | ✅ | All requests (including token refresh) bounded so a stalled socket cannot wedge the poll loop |
 | **Polling** | ✅ | Fixed cadence (120s default, 30s min); bounded concurrency (4) with an in-flight guard that skips overlapping ticks; immediate first poll after discovery; per-device poll misses log at debug |
 | **Discovery Resilience** | ✅ | Self-healing retry with capped exponential backoff (15s → 5min) on every error that can pass, including 401, 403 and 404 from the API; only a refused refresh token or rejected API credentials stop it |
-| **Accessory Lifecycle** | ✅ | Detectors are unregistered only after every non-empty list has left them out for 24 hours and the platform is stable; per-device poll failures are isolated |
+| **Accessory Lifecycle** | ✅ | Detectors are unregistered only after 24 hours in which every list left them out and they did not answer, counted across restarts and only while the platform is stable; per-device poll failures are isolated |
 | **Stale-Data Safety** | ✅ | Every reading is answered through a handler that fails (No Response) when the value is not known: before the first record, past the reading limit, and for an unreachable detector or one with an overdue check-in; missing/stale temperature/humidity/battery and an offline device or active alarm raise `StatusFault`; absent battery is never asserted as a misleading 100% default |
 | **Token store** | ✅ | Refresh + access tokens written atomically (temp file + fsync + rename; Windows rename-aside with restore-on-failure) to a per-instance file under Homebridge storage; `config.json` is left untouched at runtime |
 

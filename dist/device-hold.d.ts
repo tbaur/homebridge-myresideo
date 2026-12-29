@@ -32,6 +32,7 @@ export declare function withoutPlaceholderBattery(device: WaterLeakDetector): Wa
 /** Per-detector offline hold. One instance serves every detector. */
 export declare class DeviceHold {
     #private;
+    /** The clock is monotonic, so a host whose clock is set right cannot end a hold early or keep one. */
     constructor(holdMs: number, now?: () => number);
     /**
      * Remember a reachable record from before this process started, such as the

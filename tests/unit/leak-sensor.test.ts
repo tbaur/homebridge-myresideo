@@ -126,8 +126,9 @@ function build(device: WaterLeakDetector, options: LeakDetectorOptions = { devic
   const accessory = makeAccessory(device)
   const log = makeLog()
   const recordStateChange = jest.fn()
+  const saveAccessory = jest.fn()
   const platform = {
-    Service, Characteristic, log, recordStateChange, readingLimitMs: 600_000,
+    Service, Characteristic, log, recordStateChange, saveAccessory, readingLimitMs: 600_000,
   } as unknown as ResideoPlatform
   const handler = new LeakSensorAccessory(
     platform,
@@ -135,7 +136,7 @@ function build(device: WaterLeakDetector, options: LeakDetectorOptions = { devic
     options,
     threshold,
   )
-  return { handler, accessory, log, recordStateChange }
+  return { handler, accessory, log, recordStateChange, saveAccessory }
 }
 
 describe('LeakSensorAccessory payload guard', () => {
@@ -177,6 +178,38 @@ describe('LeakSensorAccessory payload guard', () => {
     handler.updateStatus(next)
 
     expect(accessory.context.device).toBe(next)
+  })
+})
+
+describe('LeakSensorAccessory saved leak state', () => {
+  const saved = (accessory: { context: object }): unknown => (accessory.context as { leak?: unknown }).leak
+  const offline = (waterPresent = false): WaterLeakDetector => baseDevice({ isAlive: false, waterPresent })
+
+  it('writes a new state to disk at once, and only when it changes', () => {
+    // A flood can cut the power, so this cannot wait for a clean shutdown.
+    const { handler, accessory, saveAccessory } = build(baseDevice())
+    expect(saved(accessory)).toBe(false)
+    saveAccessory.mockClear()
+
+    handler.updateStatus(baseDevice({ waterPresent: true }))
+    handler.updateStatus(baseDevice({ waterPresent: true }))
+    expect(saved(accessory)).toBe(true)
+    expect(saveAccessory).toHaveBeenCalledTimes(1)
+    expect(saveAccessory).toHaveBeenCalledWith(accessory)
+  })
+
+  it('stays wet until a reachable record says dry', () => {
+    const { handler, accessory } = build(offline(true))
+    expect(saved(accessory)).toBe(true)
+
+    handler.updateStatus(offline())
+    expect(saved(accessory)).toBe(true)
+    // A held record repeats an older one.
+    handler.updateStatus(baseDevice(), undefined, 'held')
+    expect(saved(accessory)).toBe(true)
+
+    handler.updateStatus(baseDevice())
+    expect(saved(accessory)).toBe(false)
   })
 })
 
@@ -302,7 +335,9 @@ describe('LeakSensorAccessory', () => {
     accessory.addService(Service.TemperatureSensor)
     accessory.addService(Service.HumiditySensor)
     accessory.addService(Service.ContactSensor)
-    const platform = { Service, Characteristic, log: makeLog(), recordStateChange: jest.fn() } as unknown as ResideoPlatform
+    const platform = {
+      Service, Characteristic, log: makeLog(), recordStateChange: jest.fn(), saveAccessory: jest.fn(),
+    } as unknown as ResideoPlatform
 
     // Re-create the handler with all three optional services turned off.
     new LeakSensorAccessory(

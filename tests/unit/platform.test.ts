@@ -122,6 +122,27 @@ function validConfig(): ResideoPlatformConfig {
   } as ResideoPlatformConfig
 }
 
+/** Answer for these detectors, and refuse every other one as Resideo does for one that left the account. */
+function answerOnlyFor(...devices: WaterLeakDetector[]): void {
+  mockGetDetector.mockImplementation(async (deviceID: string) => {
+    const device = devices.find(candidate => candidate.deviceID === deviceID)
+    if (!device) {
+      throw new ApiResponseError(404, 'not found')
+    }
+    return device
+  })
+}
+
+/** A cached accessory for a detector that the device list no longer has. */
+function omittedAccessory(context: Record<string, unknown> = {}): PlatformAccessory {
+  return {
+    UUID: 'uuid-myresideo-old-dev',
+    displayName: 'Old Detector',
+    updateDisplayName,
+    context: { device: { ...leakDevice, deviceID: 'old-dev' }, locationId: 1, ...context },
+  } as unknown as PlatformAccessory
+}
+
 const flush = () => new Promise<void>(resolve => setImmediate(resolve))
 
 function defaultStorePath(name = 'MyResideo', consumerKey = 'key'): string {
@@ -145,6 +166,7 @@ beforeEach(() => {
   (ResideoApiClient as unknown as jest.Mock).mockImplementation(() => ({
     getLocations: mockGetLocations,
     getWaterLeakDetector: mockGetDetector,
+    unreadableListEntries: 0,
     getStatus: () => ({ circuitBreaker: { state: 'CLOSED' } }),
   }));
   (TokenManager as unknown as jest.Mock).mockImplementation((opts: unknown) => ({ opts }));
@@ -328,18 +350,13 @@ describe('discovery and polling', () => {
     jest.useFakeTimers()
     jest.spyOn(Math, 'random').mockReturnValue(0.5)
     mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
-    mockGetDetector.mockResolvedValue(leakDevice)
+    answerOnlyFor(leakDevice)
 
     const log = makeLog()
     const { api, handlers } = makeApi()
     const platform = new ResideoPlatform(log, validConfig(), api as unknown as API)
 
-    const stale = {
-      UUID: 'uuid-old',
-      displayName: 'Old Detector',
-      updateDisplayName,
-      context: { device: { deviceID: 'old-dev' }, locationId: 1 },
-    } as unknown as PlatformAccessory
+    const stale = omittedAccessory()
     platform.configureAccessory(stale)
 
     handlers.didFinishLaunching()
@@ -374,16 +391,11 @@ describe('discovery and polling', () => {
     jest.useFakeTimers({ now: Date.parse('2026-01-01T00:00:00Z') })
     jest.spyOn(Math, 'random').mockReturnValue(0.5)
     mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
-    mockGetDetector.mockResolvedValue(leakDevice)
+    answerOnlyFor(leakDevice)
 
     const { api, handlers } = makeApi()
     const platform = new ResideoPlatform(makeLog(), validConfig(), api as unknown as API)
-    platform.configureAccessory({
-      UUID: 'uuid-old',
-      displayName: 'Old Detector',
-      updateDisplayName,
-      context: { device: { deviceID: 'old-dev' }, locationId: 1 },
-    } as unknown as PlatformAccessory)
+    platform.configureAccessory(omittedAccessory())
 
     handlers.didFinishLaunching()
     await jest.advanceTimersByTimeAsync(0)
@@ -406,18 +418,14 @@ describe('discovery and polling', () => {
     (ResideoApiClient as unknown as jest.Mock).mockImplementation(() => ({
       getLocations: mockGetLocations,
       getWaterLeakDetector: mockGetDetector,
+      unreadableListEntries: 0,
       getStatus: () => ({ circuitBreaker: { state: 'OPEN' } }),
     }))
 
     const log = makeLog()
     const { api, handlers } = makeApi()
     const platform = new ResideoPlatform(log, validConfig(), api as unknown as API)
-    platform.configureAccessory({
-      UUID: 'uuid-old',
-      displayName: 'Old Detector',
-      updateDisplayName,
-      context: { device: { deviceID: 'old-dev' }, locationId: 1 },
-    } as unknown as PlatformAccessory)
+    platform.configureAccessory(omittedAccessory())
 
     handlers.didFinishLaunching()
     await jest.advanceTimersByTimeAsync(0)
@@ -432,6 +440,162 @@ describe('discovery and polling', () => {
     handlers.shutdown()
     jest.useRealTimers()
     jest.restoreAllMocks()
+  })
+
+  describe('a detector that the list leaves out', () => {
+    const HOUR = 60 * 60_000
+    const partial = [{ locationID: 1, devices: [leakDevice] }]
+    let breaker: string
+    let client: { unreadableListEntries: number }
+
+    beforeEach(() => {
+      jest.useFakeTimers()
+      jest.spyOn(Math, 'random').mockReturnValue(0.5)
+      breaker = 'CLOSED'
+      client = {
+        getLocations: mockGetLocations,
+        getWaterLeakDetector: mockGetDetector,
+        unreadableListEntries: 0,
+        getStatus: () => ({ circuitBreaker: { state: breaker } }),
+      } as typeof client
+      ;(ResideoApiClient as unknown as jest.Mock).mockImplementation(() => client)
+      mockGetLocations.mockResolvedValue(partial)
+      answerOnlyFor(leakDevice)
+    })
+
+    afterEach(() => {
+      jest.useRealTimers()
+      jest.restoreAllMocks()
+    })
+
+    async function start(cached: PlatformAccessory, config = validConfig()) {
+      const log = makeLog()
+      const { api, handlers } = makeApi()
+      const platform = new ResideoPlatform(log, config, api as unknown as API)
+      platform.configureAccessory(cached)
+      handlers.didFinishLaunching()
+      await jest.advanceTimersByTimeAsync(0)
+      return { log, handlers, removed: api.unregisterPlatformAccessories }
+    }
+
+    it('stays while its own endpoint answers', async () => {
+      answerOnlyFor(leakDevice, { ...leakDevice, deviceID: 'old-dev' })
+      const { handlers, removed } = await start(omittedAccessory())
+      await jest.advanceTimersByTimeAsync(30 * HOUR)
+
+      expect(removed).not.toHaveBeenCalled()
+      handlers.shutdown()
+    })
+
+    it.each([
+      ['empty lists', () => mockGetLocations.mockResolvedValue([])],
+      ['failures', () => mockGetLocations.mockRejectedValue(new NetworkError('down'))],
+    ])('is not removed by one list after a day of %s', async (_label, breakDiscovery) => {
+      const { handlers, removed } = await start(omittedAccessory())
+      await jest.advanceTimersByTimeAsync(2 * 60_000)
+      breakDiscovery()
+      await jest.advanceTimersByTimeAsync(25 * HOUR)
+      mockGetLocations.mockResolvedValue(partial)
+      await jest.advanceTimersByTimeAsync(HOUR)
+
+      expect(removed).not.toHaveBeenCalled()
+      handlers.shutdown()
+    })
+
+    it('starts over when a list has it, even while the platform is unstable', async () => {
+      const { handlers, removed } = await start(omittedAccessory())
+      await jest.advanceTimersByTimeAsync(20 * HOUR)
+
+      breaker = 'OPEN'
+      mockGetLocations.mockResolvedValueOnce([{
+        locationID: 1,
+        devices: [leakDevice, { ...leakDevice, deviceID: 'old-dev' }],
+      }]).mockResolvedValue(partial)
+      await jest.advanceTimersByTimeAsync(6 * 60_000)
+      breaker = 'CLOSED'
+      await jest.advanceTimersByTimeAsync(6 * HOUR)
+
+      expect(removed).not.toHaveBeenCalled()
+      handlers.shutdown()
+    })
+
+    it.each([
+      ['an entry that could not be read', () => {
+        client.unreadableListEntries = 1
+      }],
+      ['a detector that has no deviceID', () => {
+        const nameless = { ...leakDevice, deviceID: undefined }
+        mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice, nameless] }])
+      }],
+    ])('does not count a list with %s', async (_label, spoilList) => {
+      spoilList()
+      const { log, handlers, removed } = await start(omittedAccessory())
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('cannot be read'))
+      await jest.advanceTimersByTimeAsync(30 * HOUR)
+
+      expect(removed).not.toHaveBeenCalled()
+      handlers.shutdown()
+    })
+
+    it('is removed after 24 hours in total when Homebridge restarts every day', async () => {
+      const cached = omittedAccessory()
+      const first = await start(cached)
+      await jest.advanceTimersByTimeAsync(20 * HOUR)
+      first.handlers.shutdown()
+      expect(first.removed).not.toHaveBeenCalled()
+
+      const second = await start(omittedAccessory(JSON.parse(JSON.stringify(cached.context)) as Record<string, unknown>))
+      await jest.advanceTimersByTimeAsync(3 * HOUR)
+      expect(second.removed).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(2 * HOUR)
+      expect(second.removed).toHaveBeenCalledTimes(1)
+      second.handlers.shutdown()
+    })
+
+    it.each(['soon', -1, Number.NaN, 1e15])('starts the wait again when the saved time is %s', async (missingMs) => {
+      const { handlers, removed } = await start(omittedAccessory({ missingMs }))
+      await jest.advanceTimersByTimeAsync(23 * HOUR)
+      expect(removed).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(2 * HOUR)
+      expect(removed).toHaveBeenCalledTimes(1)
+      handlers.shutdown()
+    })
+
+    it('is still removed when its own refused requests are most of the traffic', async () => {
+      const { handlers, removed } = await start(omittedAccessory())
+      const calls = (ResideoApiClient as unknown as jest.Mock).mock.calls
+      const { metrics } = calls[calls.length - 1][0] as {
+        metrics: (sample: { durationMs: number, ok: boolean }) => void
+      }
+      for (let i = 0; i < 50; i++) {
+        metrics({ durationMs: 10, ok: false })
+      }
+      await jest.advanceTimersByTimeAsync(25 * HOUR)
+
+      expect(removed).toHaveBeenCalledTimes(1)
+      handlers.shutdown()
+    })
+
+    it('is asked again only after a list, so its failures cannot open the circuit breaker', async () => {
+      const { handlers } = await start(omittedAccessory(), { ...validConfig(), options: { refreshRate: 30 } })
+      await jest.advanceTimersByTimeAsync(HOUR)
+
+      const asked = mockGetDetector.mock.calls.filter(([deviceID]) => deviceID === 'old-dev').length
+      expect(asked).toBeGreaterThan(1)
+      expect(asked).toBeLessThanOrEqual(mockGetLocations.mock.calls.length)
+      handlers.shutdown()
+    })
+
+    it('does not warn at every retry while the platform is unstable', async () => {
+      breaker = 'OPEN'
+      const { log, handlers } = await start(omittedAccessory())
+      await jest.advanceTimersByTimeAsync(6 * HOUR)
+
+      const notices = (log.warn as jest.Mock).mock.calls.filter(([line]) => String(line).includes('platform is unstable'))
+      expect(notices.length).toBeGreaterThan(0)
+      expect(notices.length).toBeLessThanOrEqual(3)
+      handlers.shutdown()
+    })
   })
 
   it('does not prune on a single partial discovery during an outage', async () => {
@@ -1298,6 +1462,7 @@ describe('diagnostics', () => {
     (ResideoApiClient as unknown as jest.Mock).mockImplementation(() => ({
       getLocations: mockGetLocations,
       getWaterLeakDetector: mockGetDetector,
+      unreadableListEntries: 0,
       getStatus: () => ({ circuitBreaker: { state: 'OPEN' } }),
     }))
 

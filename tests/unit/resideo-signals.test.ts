@@ -220,7 +220,7 @@ describe('ResideoSignals', () => {
     signals.observe(detector({ isAlive: false, waterPresent: true }), true)
     signals.settle(['dev-1'])
 
-    expect(writer.last(SIGNAL_DETECTOR_OFFLINE)?.active).toBe(false)
+    expect(writer.last(SIGNAL_DETECTOR_OFFLINE)?.active).not.toBe(true)
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
   })
 
@@ -231,12 +231,12 @@ describe('ResideoSignals', () => {
     signals.observe(detector({ waterPresent: true }))
     signals.settle(['dev-1'])
 
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.observe(detector(fields))
     signals.settle(['dev-1'])
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
 
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.observe(detector({ waterPresent: false }))
     signals.settle(['dev-1'])
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(false)
@@ -254,7 +254,7 @@ describe('ResideoSignals', () => {
       summary: CLOUD_DEGRADED_SUMMARY,
     })
 
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.observe(detector({ deviceID: 'a' }))
     signals.observe(detector({ deviceID: 'b', isDeviceOffline: true }))
     signals.settle(['a', 'b'])
@@ -313,7 +313,7 @@ describe('ResideoSignals', () => {
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
     expect(writer.last(SIGNAL_LOW_BATTERY)?.active).toBe(true)
 
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.observe(detector({ deviceID: 'b', waterPresent: false, batteryRemaining: 90 }))
     signals.settle(['a', 'b'])
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
@@ -339,10 +339,10 @@ describe('ResideoSignals', () => {
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
   })
 
-  it('keeps the locations body when the following poll inherits and the GET does not return', () => {
+  it('keeps the locations body when a GET in the following poll does not return', () => {
     signals.observe(detector({ deviceID: 'a', waterPresent: true }))
     signals.observe(detector({ deviceID: 'b', waterPresent: false }))
-    signals.beginPoll(true)
+    signals.beginPoll()
     signals.observe(detector({ deviceID: 'b', waterPresent: false }))
     signals.settle(['a', 'b'])
 
@@ -353,7 +353,7 @@ describe('ResideoSignals', () => {
     signals.observe(detector({ deviceID: 'a', waterPresent: true }))
     signals.observe(detector({ deviceID: 'b', waterPresent: false }))
     signals.settle(['a', 'b'])
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.observe(detector({ deviceID: 'b', waterPresent: false }))
     signals.settle(['a', 'b'])
 
@@ -379,10 +379,106 @@ describe('ResideoSignals', () => {
 
   it('does not clear when the detector that remains was not part of this read', () => {
     signals.observe(detector({ deviceID: 'a', waterPresent: true }))
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.release('a', ['b'])
 
     expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
+  })
+
+  describe('after a restart', () => {
+    const placeholder = (deviceID = 'dev-1'): WaterLeakDetector => detector({ deviceID, isAlive: false })
+
+    it.each([
+      ['was last known wet', true],
+      ['has no saved leak state', undefined],
+    ])('does not clear the leak page while an unreachable detector %s', (_label, saved) => {
+      signals.restore('dev-1', saved)
+      signals.observe(placeholder(), true)
+      signals.settle(['dev-1'])
+      signals.beginPoll()
+      signals.observe(placeholder())
+      signals.settle(['dev-1'])
+      expect(writer.last(SIGNAL_LEAK)?.active).not.toBe(false)
+
+      signals.observe(detector())
+      signals.settle(['dev-1'])
+      expect(writer.last(SIGNAL_LEAK)?.active).toBe(false)
+    })
+
+    it('does not let another dry detector clear the page of one that was last known wet', () => {
+      signals.restore('a', true)
+      signals.observe(detector({ deviceID: 'b' }))
+      signals.settle(['a', 'b'])
+
+      expect(writer.last(SIGNAL_LEAK)?.active).not.toBe(false)
+    })
+
+    it('does not let an unreachable detector that was last known dry keep a page open', () => {
+      signals.restore('a', false)
+      signals.observe(placeholder('a'), true)
+      signals.observe(detector({ deviceID: 'b' }))
+      signals.settle(['a', 'b'])
+
+      expect(writer.last(SIGNAL_LEAK)?.active).toBe(false)
+    })
+
+    it('does not take a dry record from the hold as proof', () => {
+      signals.restore('dev-1', true)
+      signals.observe(detector(), true)
+      signals.settle(['dev-1'])
+
+      expect(writer.last(SIGNAL_LEAK)?.active).toBe(true)
+    })
+
+    it('does not clear the offline page while the first report is still held', () => {
+      signals.observe(placeholder('a'), true)
+      signals.observe(detector({ deviceID: 'b' }))
+      signals.settle(['a', 'b'])
+      expect(writer.last(SIGNAL_DETECTOR_OFFLINE)).toBeUndefined()
+
+      signals.observe(detector({ deviceID: 'a' }))
+      signals.settle(['a', 'b'])
+      expect(writer.last(SIGNAL_DETECTOR_OFFLINE)?.active).toBe(false)
+    })
+  })
+
+  it('keeps the low-battery page open when the battery dies', () => {
+    signals.observe(detector({ deviceID: 'a', batteryRemaining: LOW_BATTERY_THRESHOLD }))
+    signals.observe(detector({ deviceID: 'b', batteryRemaining: 90 }))
+    signals.settle(['a', 'b'])
+
+    signals.beginPoll()
+    signals.observe(detector({ deviceID: 'a', isAlive: false }))
+    signals.settle(['a', 'b'])
+    expect(writer.last(SIGNAL_DETECTOR_OFFLINE)?.active).toBe(true)
+    expect(writer.last(SIGNAL_LOW_BATTERY)?.active).toBe(true)
+
+    signals.observe(detector({ deviceID: 'a', batteryRemaining: 100 }))
+    signals.settle(['a', 'b'])
+    expect(writer.last(SIGNAL_LOW_BATTERY)?.active).toBe(false)
+  })
+
+  it('pages and clears for the detectors it can read while another one never answers', () => {
+    signals.restore('silent', false)
+    signals.observe(detector({ deviceID: 'silent' }))
+    signals.observe(detector({ deviceID: 'a', waterPresent: true, isAlive: false }))
+    signals.settle(['a', 'silent'])
+
+    signals.beginPoll()
+    signals.observe(detector({ deviceID: 'a', isAlive: false }))
+    signals.settle(['a', 'silent'])
+    expect(writer.last(SIGNAL_DETECTOR_OFFLINE)?.active).toBe(true)
+
+    signals.beginPoll()
+    signals.observe(detector({ deviceID: 'a' }))
+    signals.settle(['a', 'silent'])
+    expect(writer.last(SIGNAL_DETECTOR_OFFLINE)?.active).toBe(false)
+    expect(writer.last(SIGNAL_LEAK)?.active).toBe(false)
+  })
+
+  it('does not say that the plugin has stopped for a refusal that it keeps retrying', () => {
+    expect(AUTH_REJECTED_SUMMARY).not.toContain('has stopped')
+    expect(AUTH_FORBIDDEN_SUMMARY).not.toContain('has stopped')
   })
 
   it('ignores a body with no device id', () => {
@@ -417,7 +513,7 @@ describe('ResideoSignals', () => {
     expect(writer.last(SIGNAL_AUTH_FAILED)?.active).toBe(true)
     expect(writer.last(SIGNAL_CLOUD_OFFLINE)?.active).toBe(false)
 
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.noteReached()
     expect(writer.last(SIGNAL_AUTH_FAILED)).toEqual({
       active: false,
@@ -433,7 +529,7 @@ describe('ResideoSignals', () => {
     signals.close()
 
     jest.advanceTimersByTime(CLOUD_OFFLINE_GRACE_MS)
-    signals.beginPoll(false)
+    signals.beginPoll()
     signals.observe(detector({ waterPresent: false }))
     signals.noteReached()
     signals.noteAuth('rejected')

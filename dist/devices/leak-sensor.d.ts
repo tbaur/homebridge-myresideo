@@ -48,9 +48,9 @@ export declare class LeakSensorAccessory {
     private readonly freezeService?;
     private readonly options;
     private readonly defaultFreezeThreshold?;
-    /** Epoch ms of the last record from Resideo, or `undefined` before the first. */
+    /** When the last record came from Resideo, or `undefined` before the first. By the monotonic clock. */
     private recordAt?;
-    /** Epoch ms at which each service's reading was last confirmed. Absent means it is not known. */
+    /** When each service's reading was last confirmed, by the same clock. Absent means it is not known. */
     private readonly readingAt;
     /** Last-logged alarm summary, so an unchanged alarm set isn't re-logged each poll. */
     private lastAlarmSignature?;
@@ -102,6 +102,12 @@ export declare class LeakSensorAccessory {
      */
     updateStatus(device: WaterLeakDetector, latencyMs?: number, source?: RecordSource): void;
     private applyRecord;
+    /**
+     * Save the last leak state that a record proved, so that a restart cannot turn
+     * a wet detector that is now unreachable into an unknown one. A held record
+     * repeats an older one, so it does not prove that a leak is over.
+     */
+    private saveLeakState;
     /** What a record says about the detector. A value that it does not prove is `undefined`. */
     private observe;
     /** Send a record from Resideo to HomeKit. */

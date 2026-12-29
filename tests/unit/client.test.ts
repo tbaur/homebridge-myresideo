@@ -561,5 +561,17 @@ describe('ResideoApiClient error text and list parsing', () => {
       { locationID: 2, devices: [] },
       { locationID: 3, devices: [detector] },
     ])
+    // The two bad locations, the two bad device lists, and the null device.
+    expect(client.unreadableListEntries).toBe(5)
+  })
+
+  it('counts the unreadable entries of the last locations list only', async () => {
+    const bodies = [[null], [{ locationID: 1, devices: [] }, { locationID: 2 }]]
+    const { client } = makeClient(async () => ({ status: 200, body: JSON.stringify(bodies.shift()) }))
+
+    await client.getLocations()
+    expect(client.unreadableListEntries).toBe(1)
+    await client.getLocations()
+    expect(client.unreadableListEntries).toBe(0)
   })
 })

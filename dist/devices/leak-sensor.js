@@ -79,9 +79,9 @@ class LeakSensorAccessory {
     freezeService;
     options;
     defaultFreezeThreshold;
-    /** Epoch ms of the last record from Resideo, or `undefined` before the first. */
+    /** When the last record came from Resideo, or `undefined` before the first. By the monotonic clock. */
     recordAt;
-    /** Epoch ms at which each service's reading was last confirmed. Absent means it is not known. */
+    /** When each service's reading was last confirmed, by the same clock. Absent means it is not known. */
     readingAt = new Map();
     /** Last-logged alarm summary, so an unchanged alarm set isn't re-logged each poll. */
     lastAlarmSignature;
@@ -187,11 +187,11 @@ class LeakSensorAccessory {
         });
     }
     isCurrent(at) {
-        return at !== undefined && Date.now() - at < this.platform.readingLimitMs;
+        return at !== undefined && performance.now() - at < this.platform.readingLimitMs;
     }
     /** The service's reading is what the last record says, so reads may answer with it. */
     confirm(service) {
-        this.readingAt.set(service, Date.now());
+        this.readingAt.set(service, performance.now());
     }
     /** The service's reading is not known, so reads fail until a record confirms it. */
     forget(service) {
@@ -236,6 +236,7 @@ class LeakSensorAccessory {
             // Lets the next start tell a state from a minute ago from one of last week.
             this.accessory.context.readAt = Date.now();
         }
+        this.saveLeakState(state.leak, source);
         if (source !== 'cached') {
             // A cached record is only the baseline for the log. It is not news, so
             // HomeKit gets No Response until Resideo answers.
@@ -245,6 +246,19 @@ class LeakSensorAccessory {
         this.logActiveAlarms(device, alarmActive);
         this.logObservedState(state);
         this.baselineEstablished = true;
+    }
+    /**
+     * Save the last leak state that a record proved, so that a restart cannot turn
+     * a wet detector that is now unreachable into an unknown one. A held record
+     * repeats an older one, so it does not prove that a leak is over.
+     */
+    saveLeakState(leak, source) {
+        const isProven = source === 'live' ? leak !== undefined : source === 'held' && leak === true;
+        if (isProven && this.accessory.context.leak !== leak) {
+            this.accessory.context.leak = leak;
+            // Now, not at the next shutdown: a flood can cut the power.
+            this.platform.saveAccessory(this.accessory);
+        }
     }
     /** What a record says about the detector. A value that it does not prove is `undefined`. */
     observe(device) {
@@ -274,7 +288,7 @@ class LeakSensorAccessory {
         // An unreachable device's readings are stale, and an active alarm is a
         // condition the user should see; both are surfaced as a HomeKit fault.
         const offline = !state.online;
-        this.recordAt = Date.now();
+        this.recordAt = performance.now();
         if (leak !== undefined) {
             this.leakService.updateCharacteristic(Characteristic.LeakDetected, leak
                 ? Characteristic.LeakDetected.LEAK_DETECTED

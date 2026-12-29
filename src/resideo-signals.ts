@@ -20,7 +20,7 @@ import {
 import { PagerDutySignals } from './pagerduty-signals'
 import type { PagerDutySignalsOptions, SignalState } from './pagerduty-signals'
 import type { WaterLeakDetector } from './types'
-import { isDeviceActive, isLowBattery, knownLeakState } from './utils/mappers'
+import { isDeviceActive, isLeakDetected, isLowBattery } from './utils/mappers'
 
 /** Logged once, in this order, when the setting is on. */
 export const PAGERDUTY_STARTUP_LOG =
@@ -39,9 +39,9 @@ export const LEAK_SUMMARY = 'A water leak detector is wet.'
 export const DETECTOR_OFFLINE_SUMMARY = 'A water leak detector is offline.'
 export const LOW_BATTERY_SUMMARY = 'A water leak detector battery is low.'
 export const AUTH_REJECTED_SUMMARY =
-  'Resideo rejected the account link. This plugin has stopped until the account is linked again in Homebridge.'
+  'Resideo rejected the account link. Leaks may not be reported. If this page stays open, link the account again in Homebridge.'
 export const AUTH_FORBIDDEN_SUMMARY =
-  'Resideo refused access for this developer app. This plugin has stopped until that app is allowed to see the detectors.'
+  'Resideo refused access for this developer app. Leaks may not be reported. If this page stays open, allow the app to see the detectors.'
 export const AUTH_CREDENTIALS_SUMMARY =
   'Resideo rejected the API credentials. This plugin has stopped until the Consumer Key and Secret are corrected in Homebridge.'
 export const CLOUD_OFFLINE_SUMMARY =
@@ -55,22 +55,26 @@ export const CLOUD_DEGRADED_MIN_DETECTORS = 2
 /** Why sign-in stopped. The summary depends on it. The signal name does not. */
 export type SignInFailure = 'rejected' | 'forbidden' | 'credentials'
 
+/** What is known about one detector. `undefined` means that no record has said so yet. */
 interface Reading {
-  leak: boolean
-  offline: boolean
-  lowBattery: boolean
+  leak?: boolean
+  offline?: boolean
+  lowBattery?: boolean
 }
 
 /**
- * `prior` is the last reading of the same detector. Its leak stands while the
- * new record proves neither wet nor dry, so a wet detector that goes offline
- * does not close its own page.
+ * `prior` is the last reading of the same detector. It stands for whatever the
+ * new record does not prove. Any record can raise a leak or a low battery. Only
+ * a fresh record from a reachable detector says that one is over: an unreachable
+ * one says dry whether or not the detector is wet and has no battery reading,
+ * and a held one repeats an older record.
  */
-function readingFrom(device: WaterLeakDetector, isOfflineHeld: boolean, prior?: Reading): Reading {
+function readingFrom(device: WaterLeakDetector, isOfflineHeld: boolean, prior: Reading = {}): Reading {
+  const isReachable = !isOfflineHeld && isDeviceActive(device)
   return {
-    leak: knownLeakState(device) ?? prior?.leak ?? false,
-    offline: !isOfflineHeld && !isDeviceActive(device),
-    lowBattery: isLowBattery(device.batteryRemaining),
+    leak: isLeakDetected(device) || (isReachable && device.waterPresent === false ? false : prior.leak),
+    offline: isOfflineHeld ? prior.offline : !isReachable,
+    lowBattery: isLowBattery(device.batteryRemaining) || (isReachable ? false : prior.lowBattery),
   }
 }
 
@@ -109,17 +113,16 @@ export function signalFailureFrom(error: unknown): SignInFailure | undefined {
  *
  * A body that says leak or low battery pages immediately. Offline pages when
  * settle runs. If every published detector is offline, that is a cloud problem
- * and pages cloud-offline instead of detector-offline. A clear
- * is written only when every detector still published has a body in the
- * current coverage set. An empty cloud list and a thrown read are not a
- * clear. Shutdown closes the writer and leaves every row as it was.
+ * and pages cloud-offline instead of detector-offline. A clear is written only
+ * when every detector still published is known not to have the condition. A
+ * detector that was not read keeps its last reading, and one that was never read
+ * is not known. An empty cloud list and a thrown read are therefore not a clear.
+ * Shutdown closes the writer and leaves every row as it was.
  */
 export class ResideoSignals {
   readonly #writer: SignalWriter
   readonly #graceMs: number
   readonly #readings = new Map<string, Reading>()
-  /** Detector ids whose current reading may justify a clear. */
-  readonly #covered = new Set<string>()
   #offlineTimer: ReturnType<typeof setTimeout> | null = null
   #isCloudOfflineConfirmed = false
   /** Resideo answered, but reported every published detector offline. */
@@ -153,6 +156,16 @@ export class ResideoSignals {
   }
 
   /**
+   * Take over the leak state that was saved for a detector before a restart.
+   *
+   * Does not write. A page that is open for it then stays open until the
+   * detector is known to be dry. `undefined` means that nothing was saved.
+   */
+  restore(deviceId: string, leak: boolean | undefined): void {
+    this.#readings.set(deviceId, { leak })
+  }
+
+  /**
    * Record one detector body that just arrived.
    *
    * Leak and low battery raise at once. Offline waits for settle, which can
@@ -167,7 +180,6 @@ export class ResideoSignals {
     }
     const reading = readingFrom(device, isOfflineHeld, this.#readings.get(device.deviceID))
     this.#readings.set(device.deviceID, reading)
-    this.#covered.add(device.deviceID)
     if (reading.leak) {
       this.#writeLeak(true)
     }
@@ -179,25 +191,23 @@ export class ResideoSignals {
   /**
    * Store a body that arrived while a poll is already in flight.
    *
-   * A true flag is stored, and leak or low battery is written. A false flag
-   * does not replace a true one, and this does not mark the detector covered,
-   * so the in-flight poll can still refuse a clear.
+   * A true flag is stored, and leak or low battery is written. Anything else
+   * leaves the last reading as it was, so the in-flight poll decides on a clear.
    */
   raiseOnly(device: WaterLeakDetector, isOfflineHeld = false): void {
     if (this.#isClosed || device.deviceID.length === 0) {
       return
     }
     const next = readingFrom(device, isOfflineHeld)
-    const prior = this.#readings.get(device.deviceID)
-    const reading: Reading = {
-      leak: next.leak || prior?.leak === true,
-      offline: next.offline || prior?.offline === true,
-      lowBattery: next.lowBattery || prior?.lowBattery === true,
-    }
-    if (!reading.leak && !reading.offline && !reading.lowBattery) {
+    if (!next.leak && !next.offline && !next.lowBattery) {
       return
     }
-    this.#readings.set(device.deviceID, reading)
+    const prior = this.#readings.get(device.deviceID)
+    this.#readings.set(device.deviceID, {
+      leak: next.leak || prior?.leak,
+      offline: next.offline || prior?.offline,
+      lowBattery: next.lowBattery || prior?.lowBattery,
+    })
     if (next.leak) {
       this.#writeLeak(true)
     }
@@ -206,79 +216,52 @@ export class ResideoSignals {
     }
   }
 
-  /**
-   * Start a poll.
-   *
-   * inherit keeps coverage from the locations list that just ran, so a GET
-   * that throws still counts as the body that list already supplied. A later
-   * poll does not inherit: a detector that was not read this cycle blocks the clear.
-   */
-  beginPoll(inherit: boolean): void {
+  /** Start a poll. It has not seen a stopped sign-in yet. */
+  beginPoll(): void {
     if (this.#isClosed) {
       return
     }
     this.#authLatched = false
-    if (!inherit) {
-      this.#covered.clear()
-    }
   }
 
   /**
-   * Write clears once every published detector has a body in coverage.
-   *
-   * Drops readings for detectors that are no longer published, then recomputes
-   * the house OR. An id still published but not covered blocks the clear.
-   * Zero published detectors is a real clear: the last one was removed, which
-   * is not an empty cloud list.
+   * Raise or clear each house signal from what is known about every published
+   * detector. Zero published detectors is a real clear: the last one was
+   * removed, which is not an empty cloud list.
    */
   settle(publishedIds: readonly string[]): void {
     if (this.#isClosed) {
       return
     }
-    const published = new Set(publishedIds)
-    for (const id of this.#readings.keys()) {
-      if (!published.has(id)) {
-        this.#readings.delete(id)
-        this.#covered.delete(id)
-      }
-    }
-    if (published.size === 0) {
-      this.#writeHouse(false, false, false)
-      this.#setCloudDegraded(false)
-      return
-    }
-    for (const id of published) {
-      if (!this.#covered.has(id)) {
-        return
-      }
-    }
-    let leak = false
-    let offlineCount = 0
-    let lowBattery = false
-    for (const id of published) {
-      const reading = this.#readings.get(id)
-      if (!reading) {
-        return
-      }
-      leak = leak || reading.leak
-      offlineCount += reading.offline ? 1 : 0
-      lowBattery = lowBattery || reading.lowBattery
-    }
-    const isEveryDetectorOffline = published.size >= CLOUD_DEGRADED_MIN_DETECTORS
-      && offlineCount === published.size
-    this.#writeHouse(leak, offlineCount > 0 && !isEveryDetectorOffline, lowBattery)
+    const readings = publishedIds.map(id => this.#readings.get(id) ?? {})
+    const isEveryDetectorOffline = readings.length >= CLOUD_DEGRADED_MIN_DETECTORS
+      && readings.every(reading => reading.offline === true)
+    this.#settleSignal(readings.map(reading => reading.leak), active => this.#writeLeak(active))
+    this.#settleSignal(
+      isEveryDetectorOffline ? [] : readings.map(reading => reading.offline),
+      active => this.#writeOffline(active),
+    )
+    this.#settleSignal(readings.map(reading => reading.lowBattery), active => this.#writeBattery(active))
     this.#setCloudDegraded(isEveryDetectorOffline)
+  }
+
+  /** One detector that has the condition raises it. It clears only when none has it and none is unknown. */
+  #settleSignal(flags: ReadonlyArray<boolean | undefined>, write: (active: boolean) => void): void {
+    if (flags.includes(true)) {
+      write(true)
+    } else if (!flags.includes(undefined)) {
+      write(false)
+    }
   }
 
   /**
    * Drop one detector that left HomeKit and recompute.
    *
    * The remaining detectors keep their readings. A removed wet detector
-   * clears the house leak once the others are covered.
+   * clears the house leak once the others are known to be dry.
    */
   release(deviceId: string, publishedIds: readonly string[]): void {
     this.#readings.delete(deviceId)
-    this.#covered.delete(deviceId)
     this.settle(publishedIds)
   }
 
@@ -355,12 +338,6 @@ export class ResideoSignals {
     this.#isClosed = true
     this.#clearOfflineTimer()
     this.#writer.close()
-  }
-
-  #writeHouse(leak: boolean, offline: boolean, lowBattery: boolean): void {
-    this.#writeLeak(leak)
-    this.#writeOffline(offline)
-    this.#writeBattery(lowBattery)
   }
 
   #writeLeak(active: boolean): void {
