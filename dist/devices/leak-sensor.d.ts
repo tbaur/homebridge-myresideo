@@ -103,11 +103,12 @@ export declare class LeakSensorAccessory {
     updateStatus(device: WaterLeakDetector, latencyMs?: number, source?: RecordSource): void;
     private applyRecord;
     /**
-     * Save the last leak state that a record proved, so that a restart cannot turn
-     * a wet detector that is now unreachable into an unknown one. A held record
-     * repeats an older one, so it does not prove that a leak is over.
+     * Save the last state that a record proved, so that a restart cannot turn a wet
+     * detector that is now unreachable into an unknown one, or forget that its
+     * battery was low. A held record repeats an older one, so it does not prove that
+     * either is over.
      */
-    private saveLeakState;
+    private saveProven;
     /** What a record says about the detector. A value that it does not prove is `undefined`. */
     private observe;
     /** Send a record from Resideo to HomeKit. */

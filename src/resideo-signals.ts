@@ -156,13 +156,14 @@ export class ResideoSignals {
   }
 
   /**
-   * Take over the leak state that was saved for a detector before a restart.
+   * Take over the state that was saved for a detector before a restart.
    *
-   * Does not write. A page that is open for it then stays open until the
-   * detector is known to be dry. `undefined` means that nothing was saved.
+   * Does not write. A page that is open for it then stays open until a record
+   * says that the condition is over. `undefined` means that the leak state is
+   * not known, which also keeps a page open. A battery page is not worth that.
    */
-  restore(deviceId: string, leak: boolean | undefined): void {
-    this.#readings.set(deviceId, { leak })
+  restore(deviceId: string, leak: boolean | undefined, lowBattery = false): void {
+    this.#readings.set(deviceId, { leak, lowBattery })
   }
 
   /**

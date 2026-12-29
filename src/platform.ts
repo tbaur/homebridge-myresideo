@@ -339,8 +339,19 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
         `Platform disabled by invalid config; cached accessory "${accessory.displayName}" will not be updated.`,
       )
     }
+    if (accessory.context.leak === undefined) {
+      // No leak state was ever saved, so the last record decides, once. A later
+      // record of an unreachable detector says dry even when this one says wet,
+      // so anything but dry is saved as `null`, which is not known.
+      const record = accessory.context.device as WaterLeakDetector | undefined
+      accessory.context.leak = record?.waterPresent === false ? false : null
+    }
     this.accessories.push(accessory)
-    this.signals?.restore(this.accessoryKey(accessory), savedLeakState(accessory))
+    this.signals?.restore(
+      this.accessoryKey(accessory),
+      savedLeakState(accessory),
+      accessory.context.lowBattery === true,
+    )
     // The cache holds the last state this plugin showed, so a placeholder
     // record right after a restart can be held against it. After a longer gap
     // nobody knows what happened in between, so that state is not used.
@@ -533,6 +544,10 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
         this.log.error('Discovery failed with a non-recoverable error; not retrying automatically.')
         return
       }
+      if (this.pendingRemovals.size > 0) {
+        // Normal polls skip the detectors that an earlier list left out, and no list may come for hours.
+        await this.runPollCycle(true)
+      }
       this.scheduleDiscoveryRetry()
     }
   }
@@ -624,6 +639,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
       accessory.context.locationId = locationId
       this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory])
       this.accessories.push(accessory)
+      // No open page can be its own, so it must not keep one open if it is offline from the start.
+      this.signals?.restore(device.deviceID, false)
       this.log.info(`Registered new water leak detector: ${displayName}`)
     }
 
@@ -863,8 +880,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
    * Run one poll cycle, skipping if a previous cycle is still in flight.
    *
    * `includeMissing` also asks for the detectors that the list left out. Only the
-   * cycle after a list does that: one that is gone fails every time, and failures
-   * at every tick could open the circuit breaker for the others.
+   * cycle after a discovery attempt does that: one that is gone fails every time,
+   * and failures at every tick could open the circuit breaker for the others.
    */
   private async runPollCycle(includeMissing = false): Promise<void> {
     if (this.stopped) {

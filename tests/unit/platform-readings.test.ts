@@ -41,7 +41,12 @@ jest.mock('node:fs', () => ({
 import { ResideoApiClient, TokenManager } from '../../src/api'
 import { ForbiddenError, NetworkError, RefreshTokenInvalidError } from '../../src/errors'
 import ResideoPlatform from '../../src/platform'
-import { SIGNAL_AUTH_FAILED, SIGNAL_DETECTOR_OFFLINE, SIGNAL_LEAK } from '../../src/resideo-signals'
+import {
+  SIGNAL_AUTH_FAILED,
+  SIGNAL_DETECTOR_OFFLINE,
+  SIGNAL_LEAK,
+  SIGNAL_LOW_BATTERY,
+} from '../../src/resideo-signals'
 import {
   Characteristic,
   FakeAccessory,
@@ -430,19 +435,24 @@ describe('an unreachable detector', () => {
   })
 })
 
-describe('a leak page', () => {
-  const paged = config({ pagerdutySignals: true })
-  const listOf = (...devices: WaterLeakDetector[]): void => {
-    mockGetLocations.mockResolvedValue([{ locationID: 1, devices }])
-  }
-  const answerWith = (device: WaterLeakDetector): void => {
-    listOf(device)
-    mockGetDetector.mockResolvedValue(device)
-  }
-  /** The accessory as Homebridge restores it after `first` has stopped. */
-  const afterRestart = (accessory: FakeAccessory): FakeAccessory =>
-    restored(JSON.parse(JSON.stringify(accessory.context)) as Record<string, unknown>)
+const paged = config({ pagerdutySignals: true })
 
+function listOf(...devices: WaterLeakDetector[]): void {
+  mockGetLocations.mockResolvedValue([{ locationID: 1, devices }])
+}
+
+/** List these detectors, and answer for each of them when it is asked directly. */
+function answerWith(...devices: WaterLeakDetector[]): void {
+  listOf(...devices)
+  mockGetDetector.mockImplementation(async (deviceID: string) => devices.find(device => device.deviceID === deviceID))
+}
+
+/** An accessory as Homebridge restores it after the platform has stopped. */
+function afterRestart(accessory: FakeAccessory): FakeAccessory {
+  return restored(JSON.parse(JSON.stringify(accessory.context)) as Record<string, unknown>)
+}
+
+describe('a leak page', () => {
   it.each([
     ['it went offline before the restart', 20 * MINUTE, MINUTE],
     ['Homebridge was down for longer than the hold', 0, 15 * MINUTE],
@@ -471,14 +481,36 @@ describe('a leak page', () => {
   })
 
   it.each([
-    ['is missing', undefined],
-    ['is damaged', 'false'],
-  ])('stays open when the saved leak state %s and the detector is offline', async (_label, saved) => {
+    ['is damaged', { device: unreachable(), leak: 'false' }],
+    ['was never saved and the last record says wet', { device: healthy({ waterPresent: true }) }],
+  ])('stays open, also after another restart, when the saved leak state %s', async (_label, context) => {
     mockPages.set(SIGNAL_LEAK, true)
     answerWith(unreachable())
-    await launch({ cached: restored({ device: unreachable(), locationId: 1, leak: saved }), config: paged })
+    const first = await launch({ cached: restored({ ...context, locationId: 1 }), config: paged })
     await jest.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
 
+    first.events.shutdown()
+    await launch({ cached: afterRestart(first.accessory), config: paged })
+    await jest.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+  })
+
+  it.each([
+    ['was offline before its leak state could be saved', restored({ device: unreachable({ deviceID: 'dev-2' }), locationId: 1 }, 'dev-2')],
+    ['is new and was never reachable', undefined],
+  ])('clears, and opens for the next leak, while another detector %s', async (_label, alsoCached) => {
+    const quiet = unreachable({ deviceID: 'dev-2' })
+    answerWith(healthy({ waterPresent: true }), quiet)
+    await launch({ alsoCached, config: paged })
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+
+    answerWith(healthy(), quiet)
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(false)
+
+    answerWith(healthy({ waterPresent: true }), quiet)
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
     expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
   })
 
@@ -500,6 +532,26 @@ describe('a leak page', () => {
       healthy({ deviceID, waterPresent: deviceID === 'dev-1' }))
     await launch({ cached, config: paged })
 
+    expect(leak(cached)).toBe(WET)
+    expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
+  })
+
+  it('opens for a detector that the list left out, while the list cannot be read', async () => {
+    const cached = restored()
+    listOf(healthy({ deviceID: 'dev-2' }))
+    mockGetDetector.mockImplementation(async (deviceID: string) => {
+      if (deviceID === 'dev-1') {
+        throw new NetworkError('down')
+      }
+      return healthy({ deviceID })
+    })
+    await launch({ cached, config: paged })
+    expect(leak(cached)).toBe(NO_RESPONSE)
+
+    mockGetLocations.mockRejectedValue(new NetworkError('down'))
+    mockGetDetector.mockImplementation(async (deviceID: string) =>
+      healthy({ deviceID, waterPresent: deviceID === 'dev-1' }))
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
     expect(leak(cached)).toBe(WET)
     expect(mockPages.get(SIGNAL_LEAK)).toBe(true)
   })
@@ -547,11 +599,40 @@ describe('a leak page', () => {
   })
 })
 
+describe('a low-battery page', () => {
+  const low = healthy({ batteryRemaining: 10 })
+  const replaced = healthy({ batteryRemaining: 100 })
+
+  it('clears when the battery is replaced, while another detector has been offline since before a restart', async () => {
+    const quiet = unreachable({ deviceID: 'dev-2' })
+    answerWith(low, quiet)
+    await launch({ alsoCached: restored({ device: quiet, locationId: 1, leak: false }, 'dev-2'), config: paged })
+    expect(mockPages.get(SIGNAL_LOW_BATTERY)).toBe(true)
+
+    answerWith(replaced, quiet)
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_LOW_BATTERY)).toBe(false)
+  })
+
+  it('stays open across a restart when the battery has died, until it is replaced', async () => {
+    answerWith(low)
+    const first = await launch({ config: paged })
+    expect(mockPages.get(SIGNAL_LOW_BATTERY)).toBe(true)
+    answerWith(unreachable())
+    await jest.advanceTimersByTimeAsync(20 * MINUTE)
+    first.events.shutdown()
+
+    await launch({ cached: afterRestart(first.accessory), config: paged })
+    await jest.advanceTimersByTimeAsync(20 * MINUTE)
+    expect(mockPages.get(SIGNAL_LOW_BATTERY)).toBe(true)
+
+    answerWith(replaced)
+    await jest.advanceTimersByTimeAsync(2 * MINUTE)
+    expect(mockPages.get(SIGNAL_LOW_BATTERY)).toBe(false)
+  })
+})
+
 describe('a record that is old or incomplete', () => {
-  const answerWith = (device: WaterLeakDetector): void => {
-    mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [device] }])
-    mockGetDetector.mockResolvedValue(device)
-  }
   /** A record that leaves out the reachability flags, as the API may for a healthy detector. */
   const unflagged = (lastCheckin: string | undefined): WaterLeakDetector =>
     healthy({ isAlive: undefined, isDeviceOffline: undefined, hasDeviceCheckedIn: undefined, lastCheckin })

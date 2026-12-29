@@ -435,17 +435,32 @@ describe('PagerDuty signal wiring', () => {
   })
 
   it.each([
-    ['true', true, true],
-    ['false', false, false],
-    ['missing', undefined, undefined],
-    ['damaged', 'wet', undefined],
-  ])('takes over a saved leak state that is %s', (_label, saved, expected) => {
+    ['true', { leak: true }, true],
+    ['false', { leak: false }, false],
+    ['damaged', { leak: 'wet' }, undefined],
+    ['missing, with a last record that says dry', {}, false],
+    ['missing, with a last record that says wet', { device: { ...leakDevice, waterPresent: true } }, undefined],
+    ['missing, with a damaged last record', { device: { ...leakDevice, waterPresent: 'no' } }, undefined],
+  ])('takes over a saved leak state that is %s', (_label, context, expected) => {
     const platform = new ResideoPlatform(makeLog(), validConfig(true), makeApi().api as unknown as API)
     const accessory = cachedAccessory(leakDevice)
-    accessory.context.leak = saved
+    Object.assign(accessory.context, context)
     platform.configureAccessory(accessory)
 
-    expect(signals.restore).toHaveBeenCalledWith('dev-1', expected)
+    expect(signals.restore).toHaveBeenCalledWith('dev-1', expected, false)
+  })
+
+  it.each([
+    ['true', true, true],
+    ['missing', undefined, false],
+    ['damaged', 'low', false],
+  ])('takes over a saved low-battery state that is %s', (_label, saved, expected) => {
+    const platform = new ResideoPlatform(makeLog(), validConfig(true), makeApi().api as unknown as API)
+    const accessory = cachedAccessory(leakDevice)
+    Object.assign(accessory.context, { leak: false, lowBattery: saved })
+    platform.configureAccessory(accessory)
+
+    expect(signals.restore).toHaveBeenCalledWith('dev-1', false, expected)
   })
 
   it('leaves out an omitted detector that was last known dry, because no open page is its own', async () => {
@@ -473,7 +488,7 @@ describe('PagerDuty signal wiring', () => {
     handlers.shutdown()
   })
 
-  it('keeps an omitted detector in the published set until stale removal, then releases it', async () => {
+  it('keeps an omitted detector that was last known wet in the published set until stale removal, then releases it', async () => {
     jest.useFakeTimers()
     jest.spyOn(Math, 'random').mockReturnValue(0.5)
     mockGetLocations.mockResolvedValue([{ locationID: 1, devices: [leakDevice] }])
@@ -487,6 +502,7 @@ describe('PagerDuty signal wiring', () => {
     const { api, handlers } = makeApi()
     const platform = new ResideoPlatform(makeLog(), validConfig(true), api as unknown as API)
     const stale = cachedAccessory({ ...leakDevice, deviceID: 'old-dev', userDefinedDeviceName: 'Old' })
+    stale.context.leak = true
     platform.configureAccessory(stale)
 
     handlers.didFinishLaunching()

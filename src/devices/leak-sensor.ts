@@ -305,7 +305,9 @@ export class LeakSensorAccessory {
       // Lets the next start tell a state from a minute ago from one of last week.
       this.accessory.context.readAt = Date.now()
     }
-    this.saveLeakState(state.leak, source)
+    this.saveProven('leak', state.leak, source)
+    // The low-battery page has the same rule: no battery reading from a reachable detector is not low.
+    this.saveProven('lowBattery', state.lowBattery || (state.online ? false : undefined), source)
     if (source !== 'cached') {
       // A cached record is only the baseline for the log. It is not news, so
       // HomeKit gets No Response until Resideo answers.
@@ -319,14 +321,15 @@ export class LeakSensorAccessory {
   }
 
   /**
-   * Save the last leak state that a record proved, so that a restart cannot turn
-   * a wet detector that is now unreachable into an unknown one. A held record
-   * repeats an older one, so it does not prove that a leak is over.
+   * Save the last state that a record proved, so that a restart cannot turn a wet
+   * detector that is now unreachable into an unknown one, or forget that its
+   * battery was low. A held record repeats an older one, so it does not prove that
+   * either is over.
    */
-  private saveLeakState(leak: boolean | undefined, source: RecordSource): void {
-    const isProven = source === 'live' ? leak !== undefined : source === 'held' && leak === true
-    if (isProven && this.accessory.context.leak !== leak) {
-      this.accessory.context.leak = leak
+  private saveProven(field: 'leak' | 'lowBattery', value: boolean | undefined, source: RecordSource): void {
+    const isProven = source === 'live' ? value !== undefined : source === 'held' && value === true
+    if (isProven && this.accessory.context[field] !== value) {
+      this.accessory.context[field] = value
       // Now, not at the next shutdown: a flood can cut the power.
       this.platform.saveAccessory(this.accessory)
     }

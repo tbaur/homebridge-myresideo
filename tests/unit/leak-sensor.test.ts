@@ -213,6 +213,27 @@ describe('LeakSensorAccessory saved leak state', () => {
   })
 })
 
+describe('LeakSensorAccessory saved low-battery state', () => {
+  const saved = (accessory: { context: object }): unknown => (accessory.context as { lowBattery?: unknown }).lowBattery
+
+  it.each([
+    ['reports a good battery', 100],
+    ['reports no battery', undefined],
+  ])('stays low through an outage until a reachable detector %s', (_label, batteryRemaining) => {
+    const { handler, accessory, saveAccessory } = build(baseDevice({ batteryRemaining: 10 }))
+    expect(saved(accessory)).toBe(true)
+    expect(saveAccessory).toHaveBeenCalledWith(accessory)
+
+    handler.updateStatus(baseDevice({ isAlive: false, batteryRemaining: undefined }))
+    // A held record repeats an older one.
+    handler.updateStatus(baseDevice({ batteryRemaining: 100 }), undefined, 'held')
+    expect(saved(accessory)).toBe(true)
+
+    handler.updateStatus(baseDevice({ batteryRemaining }))
+    expect(saved(accessory)).toBe(false)
+  })
+})
+
 describe('LeakSensorAccessory name', () => {
   // A restored accessory keeps the Name it was cached with, so a rename only
   // reaches HomeKit when the constructor writes it again.

@@ -172,8 +172,8 @@ export default class ResideoPlatform implements DynamicPlatformPlugin {
      * Run one poll cycle, skipping if a previous cycle is still in flight.
      *
      * `includeMissing` also asks for the detectors that the list left out. Only the
-     * cycle after a list does that: one that is gone fails every time, and failures
-     * at every tick could open the circuit breaker for the others.
+     * cycle after a discovery attempt does that: one that is gone fails every time,
+     * and failures at every tick could open the circuit breaker for the others.
      */
     private runPollCycle;
     /**
