@@ -2,6 +2,13 @@
 
 All notable changes to this project are documented in this file. This file is maintained automatically by [release-please](https://github.com/googleapis/release-please) based on [Conventional Commits](https://www.conventionalcommits.org).
 
+## [2.1.8](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.7...v2.1.8) (2026-12-29)
+
+
+### Documentation
+
+* show the Certified by Homebridge badge ([#157](https://github.com/tbaur/homebridge-myresideo/issues/157)) ([c78b698](https://github.com/tbaur/homebridge-myresideo/commit/c78b6986b95f5d4c8d8ebab68f761782449d1f4e))
+
 ## [2.1.7](https://github.com/tbaur/homebridge-myresideo/compare/v2.1.6...v2.1.7) (2026-12-29)
 
 
