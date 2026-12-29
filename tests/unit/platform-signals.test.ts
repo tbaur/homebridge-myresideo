@@ -94,7 +94,7 @@ const leakDevice: WaterLeakDetector = {
   deviceClass: 'LeakDetector',
   deviceType: 'Water Leak Detector',
   waterPresent: false,
-  userDefinedDeviceName: 'Utility room',
+  userDefinedDeviceName: 'Zone Nine',
 }
 
 function makeLog(): Logging {

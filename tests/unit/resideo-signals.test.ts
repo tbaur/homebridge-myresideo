@@ -77,7 +77,7 @@ function detector(overrides: Partial<WaterLeakDetector> = {}): WaterLeakDetector
     deviceClass: 'LeakDetector',
     deviceType: 'Water Leak Detector',
     waterPresent: false,
-    userDefinedDeviceName: 'Utility room',
+    userDefinedDeviceName: 'Zone Nine',
     ...overrides,
   }
 }
@@ -193,7 +193,7 @@ describe('ResideoSignals', () => {
       severity: 'warning',
       summary: LOW_BATTERY_SUMMARY,
     })
-    expect(JSON.stringify(writer.writes)).not.toContain('Utility room')
+    expect(JSON.stringify(writer.writes)).not.toContain('Zone Nine')
     expect(JSON.stringify(writer.writes)).not.toContain('dev-1')
   })
 

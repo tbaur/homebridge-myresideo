@@ -37,7 +37,7 @@ Install and a short options table live in the [README](../README.md). This page 
         "devices": [
           {
             "deviceID": "L123456",
-            "name": "Utility room",
+            "name": "Zone Nine",
             "hideTemperatureSensor": false,
             "hideHumiditySensor": false,
             "enableFreezeSensor": true,
