@@ -1,13 +1,13 @@
 ---
 name: Bug Report
-about: Report a bug to help us improve
+about: Something doesn't work the way it should
 title: '[Bug] '
 labels: bug
 assignees: ''
 ---
 
 ## Description
-A clear description of what the bug is.
+What's going wrong?
 
 ## Environment
 
@@ -23,10 +23,10 @@ A clear description of what the bug is.
 3. 
 
 ## Expected Behavior
-What you expected to happen.
+What did you expect to see?
 
 ## Actual Behavior
-What actually happened.
+What did you see instead?
 
 ## Logs
 
@@ -34,10 +34,10 @@ What actually happened.
 <summary>Click to expand logs</summary>
 
 ```
-Paste relevant logs here (redact any sensitive info like API keys/tokens)
+Paste the log here, without API keys, tokens, or anything else that's sensitive
 ```
 
 </details>
 
 ## Additional Context
-Any other context about the problem.
+Anything else that could help.

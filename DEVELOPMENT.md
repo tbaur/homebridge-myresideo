@@ -1,6 +1,11 @@
 # Development
 
-User-facing install and options: [README.md](README.md). Full options, polling, and troubleshooting: [docs/README-DETAILED.md](docs/README-DETAILED.md). Account linking: [docs/AUTH.md](docs/AUTH.md). Feature checklist: [docs/FEATURES.md](docs/FEATURES.md).
+This page is for people who change the code. If you only want to use the plugin, these pages help:
+
+- [README.md](README.md): how to install it, and a short table of the options
+- [docs/README-DETAILED.md](docs/README-DETAILED.md): every option, polling, and troubleshooting
+- [docs/AUTH.md](docs/AUTH.md): how to link your account
+- [docs/FEATURES.md](docs/FEATURES.md): the full list of features
 
 ## Architecture
 
@@ -50,42 +55,75 @@ scripts/
 
 ## Design principles
 
-- **Dependency-light by design.** The Homebridge plugin runtime uses Node's native `https` and pulls in no third-party code. The package declares a single runtime dependency, `@homebridge/plugin-ui-utils` (itself dependency-free), used only by the optional custom settings UI that the Homebridge UI runs out-of-process — it is never loaded by the plugin at runtime. `homebridge` is a dev-only dependency (types) injected at runtime by the host, and `npm audit --omit=dev` reports zero advisories.
-- **Dev-dependency hygiene.** Two `overrides` entries pin transitive dev dependencies away from known advisories: `js-yaml` to `^4.3.1` (GHSA-h67p-54hq-rp68 on 3.x via Jest coverage, and GHSA-5p4m-2wfm-xmqj on 4.x below 4.3.1), and `brace-expansion` to `^5.0.12` (CVE-2026-102277 affects 4.x and 5.x below 5.0.12). Both are dev-only and never shipped. Use a floating minimum rather than an exact pin so a future advisory fix is picked up instead of held back.
-- **Pure logic is isolated** in `utils/` and `errors/` so it is trivially unit-testable; network/HAP code accepts injectable transports for testing.
+- **Few dependencies.** When Homebridge runs the plugin, the plugin uses Node's own `https` and no third-party code. The package has one runtime dependency, `@homebridge/plugin-ui-utils`, which has no dependencies of its own. Only the optional settings page uses it, and the Homebridge UI runs that page in a separate process, so the plugin itself never loads it. `homebridge` is a dev dependency, and it's only there for its types. When the plugin runs, Homebridge passes itself in. `npm audit --omit=dev` reports zero advisories.
+- **Safe development packages.** The `overrides` in `package.json` keep packages that only the development tools bring in away from releases with known advisories. They're never shipped.
+  - `js-yaml` is at `^4.3.1`, because of GHSA-h67p-54hq-rp68 (3.x, through Jest coverage) and GHSA-5p4m-2wfm-xmqj (4.x below 4.3.1).
+  - `brace-expansion` is at `^5.0.12`, because CVE-2026-102277 affects 4.x and 5.x below 5.0.12.
+  - `deepmerge`, `handlebars`, `glob` and `minimatch` are there for the same reason.
+  - Set a minimum version, not an exact one, so that the next fix is picked up and not held back. Only `deepmerge` has an exact version.
+- **Logic without side effects is separate.** It's in `utils/` and `errors/`, so it's easy to test. Code that uses the network or HAP lets a test pass in its own transport.
 - **Strict TypeScript** (`noImplicitAny`, `noUnusedLocals`, etc.).
-- **Fail fast on bad config.** `validateConfig` runs in the platform constructor; fatal errors stop the plugin with an actionable message, non-fatal issues log a warning and fall back to defaults.
-- **Secrets never reach the log.** All error logging goes through `sanitizeError`, which redacts the API Key and Secret (`consumerKey` / `consumerSecret` / `client_id` / `client_secret`), access and refresh tokens, the `apikey` query parameter, and `Authorization` headers in both `Bearer` and `Basic` form.
+- **A bad config stops the plugin early.** `validateConfig` runs in the constructor of the platform. If there's an error, the plugin stops and says what to fix. For a smaller problem, it logs a warning and uses the default, or the nearest limit.
+- **Secrets never reach the log.** Pass errors through `sanitizeError` before you log them. It removes the API Key and Secret (`consumerKey` / `consumerSecret` / `client_id` / `client_secret`), access and refresh tokens, the `apikey` query parameter, and `Authorization` headers, both `Bearer` and `Basic`.
 
 ## Reliability & performance
 
-This plugin talks to a **poll-based** REST API, so it focuses on making each polling cycle keep working when calls fail:
+Resideo's REST API can only be **polled**, so most of this is about making each poll keep working when some requests fail.
 
-- **Token lifecycle** — a config-supplied access token is used optimistically once, then access tokens refresh ahead of expiry and on `401`; concurrent refreshes are de-duplicated (single-flight); after every successful refresh the current refresh + access tokens are persisted to a plugin-owned file under Homebridge storage (temp file + fsync + rename; on Windows rename-aside with restore-on-failure). Runtime refresh never rewrites `config.json`.
-- **Transient-error retry** — API calls and token refresh retry network errors, timeouts, `5xx`, and `429` with jittered exponential backoff; both honor a `429` `Retry-After` header when present. `401` on an API call triggers one refresh-and-retry (including when the 401 arrives on the final attempt budget); `403` (`ForbiddenError`) and other non-retryable `4xx` do not retry.
-- **Circuit breaker** — after a threshold of service-health failures (5xx/network/timeout/parse), the breaker opens and subsequent requests fail fast until a cooldown elapses (by `elapsedMs`, so a wall clock that is set back cannot keep it open); a single half-open probe decides whether to close again (avoids races with concurrent device polls). The first request of a poll is that probe, so a detector whose request fails moves to the end of the poll order. In a fixed order, one that always fails could keep the breaker open for all of them. Transitions log at warn (OPEN) / info (HALF_OPEN probe and CLOSED recovery). Per-device transient poll misses stay at debug; auth/re-link failures still log once per poll cycle at error.
-- **Poll freshness bound** — detectors typically upload to the cloud only 1–3×/day (`lastCheckin`); `refreshRate` bounds how often the plugin asks Resideo for the latest cloud snapshot, not how often the physical device reports.
-- **Bounded timeouts** — every request, including token refresh, has one total deadline that covers connecting, the headers and the whole body, and a connection that closes before the response is complete fails the request. A stalled, trickling or dropped connection cannot wedge the poll loop.
-- **Self-healing discovery** — if initial discovery fails on a transient error, it retries with jittered capped exponential backoff (15s → 5min). Non-recoverable errors (invalid refresh token, rejected credentials) are not retried. Every other error is, including a 401, 403 or 404 from the API: a gateway sends those during an incident, and giving up would leave every detector dead until a restart. An HTTP 200 that returns zero detectors is also retried (warn, skip stale removal when cache remains, restore handlers from cache when `locationId` is known) so a Resideo outage cannot wipe HomeKit or leave a wiped bridge idle until a manual restart. Empty-discovery and retry notices demote to debug after the first three attempts, with one info line at that transition (`Retrying discovery every 300s (next message upon recovery)`) so quiet does not look like the plugin gave up. When a non-empty list leaves a detector out, its handler is restored from cache and it is asked directly in the poll that follows each discovery attempt, also when the list request fails, and in every poll once it answers. An answer counts as being in the list. A refusal (401 or 403) for one detector in a poll in which another one answered starts discovery again, because the list is otherwise not read again after startup. The refusal counts as a refused sign-in only if that list still has the detector. The list is then read again every `REFUSED_LIST_INTERVAL_MS` (1 hour) while another detector answers, because the refused one may leave the account later. A 404 for one detector has the list read in the same way, but it never counts as a refused sign-in. A detector is removed only after `STALE_REMOVAL_CONFIRMATIONS` (3) omissions in this run and `STALE_REMOVAL_MIN_MS` (24 hours) spent missing. Only the time between two lists in a row that both count is added, by the monotonic clock, and it is saved as `missingMs` in the accessory context. An empty list, an unreadable entry (`unreadableListEntries`), a failed request and an unstable platform break that chain. A cached accessory with no saved `deviceID` follows the same rule, because a list that includes its detector repairs it by UUID. Removals are also blocked while the platform is unstable (circuit breaker not CLOSED, empty-discovery retry active, or diagnostics health degraded for any reason but the API error rate, which a detector that is gone raises by itself). In-flight poll workers stop claiming new devices once shutdown begins.
-- **Bounded-concurrency polling** — devices are polled up to `POLL_DEVICE_CONCURRENCY` (4) at a time, with an in-flight guard that skips a tick if the previous cycle is still running.
-- **Stale-data handling.** HomeKit reads every sensor value through a get handler that throws a `HapStatusError` (No Response) unless the value is known. There are two clocks:
-  - **The age of the last answer** (`readingLimitMs`) is how long the plugin has been unable to ask. It uses the uptime of the host (`elapsedMs`), because a host with no battery clock starts with the wrong time after a power cut, and because `performance.now()` does not count sleep on Linux. It is the offline hold, but at least 5 minutes and at least two polls with their retries. A leak that starts while Resideo cannot be asked would not show, so this is minutes and not hours.
-  - **The age of the last check-in** (`MAX_CHECK_IN_AGE_MS`, 48 hours) is how old the detector's own data is. Detectors upload one to three times a day, so data that is hours old is normal and is never treated as stale.
-- **Unknown is not dry.** `knownLeakState` returns `undefined` when a record proves neither wet nor dry, which includes every dry reading from an unreachable detector. Do not turn that into "no leak". A signal reading is `true`, `false` or `undefined` for the same reason, and `settle` clears a page only when no reading is `true` or `undefined`. The one exception is a leak that began in this run: an unknown detector does not keep it from ending, or the next leak could not page.
-- **The last proven leak and low-battery states are saved** as `leak` and `lowBattery` in the accessory context, at once when they change, because a flood can cut the power. Only a live record from a reachable detector proves `false`. The cache can hold anything, so only a boolean is read back. Any other `leak` is unknown, and any other `lowBattery` is not low, because an unknown state keeps the page of every other detector open. An accessory with no `leak` takes it from the last record, once. If that record says neither wet nor dry, `leak` is saved as `null`, so that a later dry record from an unreachable detector cannot decide it.
-- **Restored accessories.** `configureAccessory` gives each restored accessory handlers that refuse every read. They stay until a `LeakSensorAccessory` replaces them, so an invalid config or a refused sign-in cannot leave old values on show.
-- **Missing readings.** Missing temperature/humidity/battery readings raise a `StatusFault`; a missing battery reading is never asserted as a misleading 100% default.
-- **Polling cadence** — default 120s, configurable, clamped to a 30s minimum to avoid hammering the API.
-- **Diagnostics** — when `diagnosticsInterval > 0` (schema and runtime default 0 / off), a `DiagnosticsCollector` accumulates in-memory counters (fed by client `metrics`/`onRetry` hooks, token-refresh callbacks, and poll-cycle results) and emits a periodic heartbeat plus boot/shutdown snapshots. The human line matches sibling plugins (`devices | rest <state> | api p50/p95 (req, err)`): REST state is resolved from platform lifecycle (`running`→`live`, `connecting`, `auth-failed`, `stopped`), while leak count and breaker state surface only when they carry signal; full counters remain in the optional structured JSON. Reads are synchronous and never touch the network; all emission is wrapped so a diagnostics failure can never crash the host. The config echo in snapshots is redacted (no credentials).
+- **Tokens**
+  - The plugin uses the access token it starts with once, because it doesn't know when that one expires. After that, it refreshes the token before it expires, and after a `401`.
+  - If several requests need a refresh at the same time, they share one.
+  - After every successful refresh, the plugin saves the current refresh and access tokens in its own file in the Homebridge storage folder (temp file + fsync + rename). If Windows doesn't allow the rename, the plugin moves the old file aside first, and puts it back if the new one can't be put in place. A refresh never changes `config.json`.
+- **Trying again**
+  - API requests and token refreshes are tried again after a network error, a timeout, a `5xx`, or a `429`. The wait gets longer each time and is partly random. If a `429` has a `Retry-After` header, the plugin waits that long instead.
+  - After a `401` on an API request, the plugin refreshes the token once and tries again, even if the 401 came on the last attempt. It doesn't try again after a `403` (`ForbiddenError`) or another `4xx` that can't be retried.
+- **Circuit breaker**
+  - It opens after a number of failures that say something about the health of the service: 5xx, network, timeout, or an answer that can't be read. While it's open, requests fail at once. How long that lasts is measured with `elapsedMs`, so a clock that's set back can't keep it open.
+  - After that, one single request decides whether it closes again. With more than one, requests for different detectors could get in each other's way.
+  - That request is the first one of a poll. So if the request for a detector fails, that detector moves to the end of the order. In a fixed order, one that always fails could keep the breaker open for all of them.
+  - OPEN is logged as a warning, and HALF_OPEN (the test) and CLOSED (it works again) as info. If a poll misses one detector, that stays in the debug log. If the sign-in is refused or the user has to link again, that's logged as an error, once per poll.
+- **How new the data is.** Detectors usually upload only 1–3×/day (`lastCheckin`). `refreshRate` sets how often the plugin asks Resideo for the latest data, not how often the detector reports.
+- **Time limits.** Every request, token refreshes included, has one time limit for all of it: connecting, the headers, and the whole body. If the connection closes before the answer is complete, the request fails. So a connection that hangs, drops, or sends a byte now and then can't stop the polling.
+- **Finding detectors again**
+  - If the first search fails, the plugin tries again. The wait gets longer each time and is partly random (15s → 5min). It only stops for an error that can't pass: a refresh token that isn't valid, or rejected credentials. It tries again after every other error, including a 401, 403 or 404 from the API. A gateway sends those during an incident, and if the plugin gave up, every detector would stay dead until a restart.
+  - If the answer is an HTTP 200 without any detectors, the plugin also tries again. It logs a warning, removes nothing if there are saved accessories, and goes on with the saved ones whose `locationId` it knows. Otherwise, an outage at Resideo could empty HomeKit, or leave it empty until somebody restarts Homebridge.
+  - After the first three attempts, the messages about an empty list and about trying again move to the debug log. At that point, the plugin logs one info line (`Retrying discovery every 300s (next message upon recovery)`), so that the silence doesn't look as if it gave up.
+  - If a list has detectors but leaves one out, the plugin goes on with the saved accessory for that one and asks for it directly. It does that in the poll after each search, even if the request for the list failed. Once the detector answers, every poll asks for it. An answer counts the same as being in the list.
+- **When Resideo refuses one detector**
+  - If one detector gets a refusal (401 or 403) in a poll where another one answered, the plugin starts a new search, because otherwise it wouldn't read the list again after startup. The refusal only counts as a refused sign-in if that list still has the detector.
+  - After that, the plugin reads the list every `REFUSED_LIST_INTERVAL_MS` (1 hour) for as long as another detector answers, because the refused one may leave the account later.
+  - A 404 for one detector makes the plugin read the list in the same way, but it never counts as a refused sign-in.
+- **Removing a detector**
+  - The plugin only removes a detector after `STALE_REMOVAL_CONFIRMATIONS` (3) lists in this run have left it out, and after it's been missing for `STALE_REMOVAL_MIN_MS` (24 hours).
+  - Only the time between two lists in a row that both count is added. It's measured with the monotonic clock and saved as `missingMs` in the accessory context. An empty list, an entry that can't be read (`unreadableListEntries`), a failed request, and an unstable platform break that chain.
+  - A saved accessory without a `deviceID` follows the same rule. If a list has its detector, the plugin finds the accessory by its UUID and repairs it.
+  - Nothing is removed while the platform is unstable. That means that the circuit breaker isn't CLOSED, the plugin is trying again after an empty list, or the diagnostics say degraded. A high API error rate doesn't count here, because a detector that's gone causes one by itself.
+  - Once Homebridge starts to shut down, a poll that's still running doesn't start on another detector.
+- **Polling several detectors.** The plugin asks for up to `POLL_DEVICE_CONCURRENCY` (4) detectors at a time. If the last poll is still running, it skips the next one.
+- **Old data.** HomeKit reads every sensor value through a get handler. If the value isn't known, the handler throws a `HapStatusError`, and HomeKit shows No Response. Two ages count:
+  - **The age of the last answer** (`readingLimitMs`) says how long the plugin hasn't been able to ask. It goes by how long the host has been running (`elapsedMs`), because a host without a battery for its clock starts with the wrong time after a power cut, and because `performance.now()` doesn't count sleep on Linux. The limit is the offline hold, but at least 5 minutes, and at least two polls with their retries. If a leak starts while the plugin can't ask Resideo, nobody would see it, so the limit is minutes and not hours.
+  - **The age of the last check-in** (`MAX_CHECK_IN_AGE_MS`, 48 hours) says how old the detector's own data is. Detectors upload one to three times a day, so data that's hours old is normal, and the plugin never treats it as old.
+- **Unknown doesn't mean dry.** `knownLeakState` returns `undefined` when the data proves neither wet nor dry. That includes every dry reading from an unreachable detector. Don't turn that into "no leak". A signal reading is `true`, `false` or `undefined` for the same reason, and `settle` only clears a page when no reading is `true` or `undefined`. There's one exception, for a leak that began in this run: an unknown detector doesn't keep it from ending, or the next leak couldn't page.
+- **Saved leak and battery states**
+  - The plugin saves the last leak state and low-battery state that were proven, as `leak` and `lowBattery` in the accessory context. It does that as soon as they change, because a flood can cut the power. Only live data from a detector that Resideo can reach proves `false`.
+  - The cache can hold anything, so the plugin only accepts a boolean from it. Any other `leak` is unknown. Any other `lowBattery` counts as not low, because an unknown state would keep the page of every other detector open.
+  - An accessory without `leak` takes it from its last saved data, once. If that says neither wet nor dry, the plugin saves `null`, so that later dry data from an unreachable detector can't decide it.
+- **Accessories from the cache.** `configureAccessory` gives each of them handlers that refuse every read. Those stay until a `LeakSensorAccessory` replaces them. That way, an invalid config or a refused sign-in can't leave old values on show.
+- **Missing readings.** If the temperature, humidity, or battery reading is missing, the plugin sets a `StatusFault`. It never shows a made-up 100% when there's no battery reading.
+- **How often it polls.** The default is 120s. You can change it, but the minimum is 30s, so that the plugin doesn't send too many requests.
+- **Diagnostics**
+  - A `DiagnosticsCollector` always counts in memory. Its numbers come from the client's `metrics`/`onRetry` hooks, the token refreshes, and the results of each poll. It only logs a regular health line, and a report at startup and shutdown, when `diagnosticsInterval > 0` (the default is 0 / off, in the schema and in the code).
+  - The line has the same format as in the author's other plugins (`devices | rest <state> | api p50/p95 (req, err)`). The REST state comes from what the platform is doing (`running`→`live`, `connecting`, `auth-failed`, `stopped`). The number of leaks and the state of the breaker only appear when there's something to say. The full counters are in the optional JSON.
+  - Reading the numbers never waits and never uses the network. The code that logs the reports catches every error, so the diagnostics can't crash Homebridge. The reports at startup and shutdown include the config, without the credentials.
 
 ## Testing
 
-- Unit tests live in `tests/unit/` and inject fakes (no real network). The platform and the leak-sensor accessory are unit-tested with a mocked Homebridge/HAP surface; `node:fs` is mocked for the plugin token store.
-- Integration tests live in `tests/integration/` and use `nock` to exercise the native `https` transport and token requester.
-- Tests compile under the same strict TypeScript settings as production (`tsconfig.test.json`).
-- Coverage threshold is 80% across statements, branches, functions, and lines for the whole `src/` tree (only barrel files and `settings.ts` are excluded).
+- Unit tests are in `tests/unit/`. They use stand-ins, and never the real network. The tests for the platform and the leak sensor accessory use a mocked Homebridge/HAP, and the ones for the token store use a mocked `node:fs`.
+- Integration tests are in `tests/integration/`. They use `nock` to test the real `https` transport and the token requests.
+- Tests compile with the same strict TypeScript settings as the plugin (`tsconfig.test.json`), except that unused variables and parameters are allowed.
+- Coverage must be at least 80% for statements, branches, functions, and lines, across all of `src/`. Only the `index.ts` files and `settings.ts` don't count.
 
-Requires **Node.js 22, 24, or 26**, matching the `engines` range in `package.json`. CI runs this suite on Node 22, 24, and 26.
+You need **Node.js 22, 24, or 26**, the versions listed under `engines` in `package.json`. CI runs these tests on Node 22, 24, and 26.
 
 ```bash
 npm install
@@ -99,10 +137,10 @@ npm run get-tokens         # obtain initial OAuth2 tokens (prompts for key/secre
 
 ## Adding new device support
 
-The plugin currently targets the WiFi Water Leak & Freeze Detector (`deviceClass: "LeakDetector"`). To add another Honeywell Home device type:
+For now, the plugin only supports the WiFi Water Leak & Freeze Detector (`deviceClass: "LeakDetector"`). To add another Honeywell Home device type:
 
-1. Model the API shape in `src/types/`.
-2. Add a discovery predicate (mirroring `isWaterLeakDetector`) in `src/utils/mappers.ts`.
-3. Add an accessory handler in `src/devices/` that maps API state to HAP services.
-4. Register it in `platform.ts` discovery.
-5. Add unit tests for the new mappers and integration coverage for the client path.
+1. Describe the API data in `src/types/`.
+2. Add a function to `src/utils/mappers.ts` that recognizes the device, like `isWaterLeakDetector`.
+3. Add an accessory handler in `src/devices/` that turns the API data into HAP services.
+4. Register it where `platform.ts` finds the devices.
+5. Add unit tests for the new mappers, and integration tests for the new API call.

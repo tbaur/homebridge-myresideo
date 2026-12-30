@@ -1,21 +1,21 @@
 # Contributors
 
-This file lists all contributors to the homebridge-myresideo project.
+These are the people who have contributed to homebridge-myresideo.
 
 ## Maintainer
 
-- **tbaur** - [@tbaur](https://github.com/tbaur) - Initial implementation and maintainer
+- **tbaur** - [@tbaur](https://github.com/tbaur) - Wrote the first version and maintains the project
 
 ---
 
 ## How to Contribute
 
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to contribute to this project.
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to make one.
 
 ## Recognition
 
-All contributors are recognized here and in the project's release notes.
+Everyone who contributes is named here and in the release notes.
 
 ## Special Thanks
 
-- **donavanbecker** - [@donavanbecker](https://github.com/donavanbecker) - Author of the original [homebridge-resideo](https://github.com/homebridge-plugins/homebridge-resideo) plugin that inspired this project
+- **donavanbecker** - [@donavanbecker](https://github.com/donavanbecker) - Wrote the original [homebridge-resideo](https://github.com/homebridge-plugins/homebridge-resideo) plugin, which inspired this project

@@ -1,6 +1,6 @@
 # Security, Reliability, Maintainability & Serviceability Review
 
-This document summarizes how secure, reliable, maintainable, and serviceable the plugin is, and what practices support that. The Resideo / Honeywell Home API for leak detectors is **poll-only**, so the plugin focuses on resilient polling, OAuth2 token handling that keeps working through expiry and refresh, and careful failure isolation.
+This page sums up how secure and reliable the plugin is, how easy it is to maintain and support, and what it does to stay that way. The Resideo / Honeywell Home API for leak detectors can only be **polled**. So the plugin puts most of its effort into polls that keep working when something fails, OAuth2 tokens that stay valid, and keeping one failure from causing others.
 
 ---
 
@@ -8,15 +8,15 @@ This document summarizes how secure, reliable, maintainable, and serviceable the
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **Credential Handling** | ✅ | OAuth2 only; the plugin never sees the user's Resideo password |
-| **OAuth `state`** | ✅ | Account-linking UI and `get-tokens` send an opaque CSPRNG `state` on authorize; the UI server retains `state` in memory (never `sessionStorage`) and verifies it on `/exchange-code` (no fail-open); mismatched redirects are rejected |
-| **Secret Redaction** | ✅ | `sanitizeError()` / `sanitizeString()` redact `apikey`, `Authorization`, bearer/basic credentials, access/refresh tokens, and the consumer/client secret; no credentials or tokens (including masked fragments) are written to logs; token-endpoint response bodies are never logged |
-| **Token Persistence** | ✅ | Refresh + access tokens persisted to a plugin-owned file under Homebridge storage after every successful refresh (atomic replace; Windows rename-aside with restore-on-failure). Runtime refresh does not read or rewrite `config.json` |
-| **Input Validation** | ✅ | `validateConfig()` runs at startup; fatal errors stop the plugin with an actionable message |
-| **HTTPS Only** | ✅ | All API calls to `https://api.honeywellhome.com` |
-| **npm Audit / CI** | ✅ | Audit job runs in CI on every push and PR |
+| **Credential Handling** | ✅ | Only OAuth2. The plugin never sees your Resideo password |
+| **OAuth `state`** | ✅ | The settings page and `get-tokens` send a random `state` (from a CSPRNG) when you sign in. The UI server keeps `state` in memory, never in `sessionStorage`, and checks it on `/exchange-code`. If it's missing or doesn't match, the redirect is rejected |
+| **Secret Redaction** | ✅ | `sanitizeError()` / `sanitizeString()` remove `apikey`, `Authorization`, bearer/basic credentials, access/refresh tokens, and the consumer/client secret. No credential or token goes in the log, not even a part of one. The plugin never logs what the token endpoint answers |
+| **Token Persistence** | ✅ | After every successful refresh, the plugin saves the refresh and access tokens in its own file in the Homebridge storage folder. It writes a new file and swaps it in. If Windows doesn't allow that, it moves the old file aside first, and puts it back if something fails. A refresh doesn't read or change `config.json` |
+| **Input Validation** | ✅ | `validateConfig()` runs at startup. If there's an error that the plugin can't work with, it stops and says what to fix |
+| **HTTPS Only** | ✅ | Every API request goes to `https://api.honeywellhome.com` |
+| **npm Audit / CI** | ✅ | CI runs an audit on every PR, and on every push to the main branch |
 
-**Residual risk:** Homebridge stores the config (API key/secret and the tokens from the last Config UI save) in plain text; rotated tokens live in a plugin-owned file under Homebridge storage. Host hardening is the primary mitigation.
+**What's still a risk:** Homebridge stores the config in plain text, with the API key and secret, and the tokens from the last time you linked your account. The plugin keeps the newer tokens in its own file in the Homebridge storage folder. The best protection is to keep other people off that machine.
 
 ---
 
@@ -24,16 +24,16 @@ This document summarizes how secure, reliable, maintainable, and serviceable the
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **Token Lifecycle** | ✅ | Optimistic use of a supplied token; refresh-ahead before expiry and on `401`; single-flight de-duplication; default TTL when API omits `expires_in`; a minimum-lifetime floor prevents a pathologically short TTL from stampeding the auth endpoint |
-| **Token Refresh Hardening** | ✅ | Refresh request is timeout-bounded and retries transient network/timeout/5xx/429 failures with backoff; honors `Retry-After` on 429 |
-| **Transient-Error Retry** | ✅ | API client and token manager both retry network/timeout/5xx/429 with jittered exponential backoff and honor `Retry-After` when present; 401 triggers one refresh-and-retry (including on the final attempt budget), while 403 (`ForbiddenError`) and other non-retryable 4xx are not retried |
-| **Circuit Breaker** | ✅ | Sustained 5xx/network/timeout/parse failures open the breaker after a threshold; open state fails fast without network I/O; a single half-open probe after cooldown (avoids concurrent-probe races with the poll fan-out); any terminal half-open outcome (including auth/4xx) releases the probe back to OPEN so the breaker cannot wedge; OPEN logged at warn, HALF_OPEN/CLOSED at info; late failures while already OPEN do not extend the cooldown; an in-flight success while OPEN closes immediately; 4xx/auth do not trip the breaker while CLOSED |
-| **Request Timeouts** | ✅ | All requests (including token refresh) bounded so a stalled socket cannot wedge the poll loop |
-| **Polling** | ✅ | Fixed cadence (120s default, 30s min); bounded concurrency (4) with an in-flight guard that skips overlapping ticks; immediate first poll after discovery; per-device poll misses log at debug |
-| **Discovery Resilience** | ✅ | Self-healing retry with capped exponential backoff (15s → 5min) on every error that can pass, including 401, 403 and 404 from the API; only a refused refresh token or rejected API credentials stop it |
-| **Accessory Lifecycle** | ✅ | Detectors are unregistered only after 24 hours in which every list left them out and they did not answer, counted across restarts and only while the platform is stable; per-device poll failures are isolated |
-| **Stale-Data Safety** | ✅ | Every reading is answered through a handler that fails (No Response) when the value is not known: before the first record, past the reading limit, and for an unreachable detector or one with an overdue check-in; missing/stale temperature/humidity/battery and an offline device or active alarm raise `StatusFault`; absent battery is never asserted as a misleading 100% default |
-| **Token store** | ✅ | Refresh + access tokens written atomically (temp file + fsync + rename; Windows rename-aside with restore-on-failure) to a per-instance file under Homebridge storage; `config.json` is left untouched at runtime |
+| **Token Lifecycle** | ✅ | The plugin first tries the token it already has. It refreshes a token before it expires, and after a `401`. Requests that need a refresh at the same time share one. If the API leaves out `expires_in`, the plugin uses a default. It also uses a token for a minimum time, so a very short lifetime can't make it refresh all the time |
+| **Token Refresh Hardening** | ✅ | A refresh has a time limit. After a network error, a timeout, a 5xx, or a 429, the plugin tries again and waits longer each time. If a 429 has a `Retry-After`, it waits that long |
+| **Transient-Error Retry** | ✅ | API requests and token refreshes are both tried again after a network error, a timeout, a 5xx, or a 429. The wait gets longer each time and is partly random, or it's what `Retry-After` says if a 429 has one. After a 401, the plugin refreshes the token once and tries again, even on the last attempt. It doesn't try again after a 403 (`ForbiddenError`) or another 4xx that can't be retried |
+| **Circuit Breaker** | ✅ | The breaker opens after a number of 5xx, network, timeout, or parse failures. While it's open, requests fail at once and nothing goes over the network. After a pause, one single request tests the service, so that several can't get in each other's way. If that request fails for any reason, auth and 4xx included, the breaker goes back to OPEN, so it can't get stuck. A failure that arrives while the breaker is already OPEN doesn't make the pause longer, and a success that arrives then closes it at once. While it's CLOSED, 4xx and auth errors don't open it. OPEN is logged as a warning, and HALF_OPEN and CLOSED as info |
+| **Request Timeouts** | ✅ | Every request has a time limit, token refreshes included, so a connection that hangs can't stop the polling |
+| **Polling** | ✅ | The plugin polls at a fixed interval (120s by default, 30s at the least), and asks for up to 4 detectors at a time. If the last poll is still running, it skips the next one. The first poll starts as soon as the plugin has found the detectors. If a poll misses one detector, that goes to the debug log |
+| **Discovery Resilience** | ✅ | After every error that can pass, the plugin tries again by itself, and waits longer each time (15s → 5min). That includes a 401, 403 or 404 from the API. Only a refused refresh token or rejected API credentials stop it |
+| **Accessory Lifecycle** | ✅ | The plugin only removes a detector after 24 hours in which every list left it out and it didn't answer. That time is kept across restarts, and only counts while the platform is stable. If a request for one detector fails, the others carry on |
+| **Stale-Data Safety** | ✅ | If the plugin doesn't know a value, HomeKit shows No Response. That's before the first data arrives, when the last answer is too old, and when a detector is unreachable or hasn't checked in for too long. A missing or old temperature, humidity, or battery reading sets a `StatusFault`, and so does an offline device or an active alarm. If there's no battery reading, the plugin never shows a made-up 100% |
+| **Token store** | ✅ | The plugin saves the refresh and access tokens in one file for each instance, in the Homebridge storage folder. The file is never half-written (temp file + fsync + rename, with a fallback for Windows that puts the old file back if something fails). While it runs, the plugin doesn't touch `config.json` |
 
 ---
 
@@ -41,10 +41,10 @@ This document summarizes how secure, reliable, maintainable, and serviceable the
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **TypeScript** | ✅ | Strict mode; production and tests compile under the same strict settings (`tsconfig.test.json`); HAP types from the `homebridge` dev dependency |
-| **Test Coverage** | ✅ | Unit + integration suites with a ≥80% coverage gate across `src/`, including the platform and accessory layers (mocked HAP surface) |
+| **TypeScript** | ✅ | Strict mode, for the plugin and for the tests (`tsconfig.test.json`). The HAP types come from the `homebridge` dev dependency |
+| **Test Coverage** | ✅ | Unit and integration tests must cover ≥80% of `src/`. That includes the platform and the accessories, which are tested with a mocked HAP |
 | **Code Organization** | ✅ | `api/` (client, auth, circuit-breaker, token-store), `devices/`, `utils/` (mappers/sanitizers/validators/backoff), `errors/`, `types/` |
-| **Dependencies** | ✅ | Plugin core has zero runtime dependencies (native `https`); the lone runtime dependency, `@homebridge/plugin-ui-utils`, is itself dependency-free and used only by the optional account-linking UI |
+| **Dependencies** | ✅ | The plugin itself has zero runtime dependencies and uses Node's own `https`. The package has one, `@homebridge/plugin-ui-utils`, which has no dependencies of its own. Only the optional page for linking your account uses it |
 | **Lint** | ✅ | ESLint flat config, 0 errors |
 
 ---
@@ -53,17 +53,17 @@ This document summarizes how secure, reliable, maintainable, and serviceable the
 
 | Area | Status | Notes |
 |------|--------|-------|
-| **Logging** | ✅ | Uses the Homebridge logger; all error logging routed through `sanitizeError` |
-| **Config Schema ↔ Validators** | ✅ | `validateConfig` enforces credentials at startup and sanitizes/warns on options (refresh rate, freeze thresholds, diagnostics interval, incomplete device overrides); `config.schema.json` declares both the user-editable options and the `credentials` object (so config-ui-x preserves the saved tokens), but keeps `credentials` out of the rendered `layout` so they are managed by the account-linking UI rather than shown in the form. A schema regression test (`tests/unit/config-schema.test.ts`) locks in this contract, and additionally asserts the schema stays valid draft-07 JSON Schema (`required` declared only as arrays, never a boolean on a field), requires the platform `name`, and keeps the per-device `items` free of `default`s and a `deviceID` `required` constraint — so config-ui-x cannot fabricate a phantom override that then fails validation on a fresh install. The plugin instead validates/ignores incomplete overrides at startup (`validateConfig`) |
-| **Differentiated Errors** | ✅ | Invalid refresh token, rejected API credentials, 403 permissions, and other auth failures are logged with distinct operator guidance |
-| **Structured Diagnostics** | ✅ | Diagnostics subsystem (`diagnosticsInterval`, schema and runtime default 0 / off): a quiet human heartbeat (`devices | rest <live\|connecting\|stopped\|auth-failed> | api p50/p95 (req, err)`) with a real REST transport lifecycle (mynest-aligned); leak count and breaker state surface only when they carry signal; full counters (token expiry, breaker trips, etc.) stay in the optional structured JSON; `healthy`/`degraded` rollup (including `circuitBreakerOpen`); boot/shutdown snapshots carry a redacted config echo. All emission is failure-isolated so it can never crash the host |
-| **Integration Smoke Tests** | ✅ | `tests/integration/network.test.ts` exercises the native transport with `nock` (no live API) |
+| **Logging** | ✅ | The plugin uses the Homebridge logger, and passes errors through `sanitizeError` before it logs them |
+| **Config Schema ↔ Validators** | ✅ | At startup, `validateConfig` checks that the credentials are there. For an option it can't use (refresh rate, offline hold, freeze thresholds, diagnostics interval, or settings for a detector without a device ID), it logs a warning, and then uses the default or the nearest limit, or ignores that entry. `config.schema.json` has the options and also the `credentials` object, so that config-ui-x keeps the saved tokens. `credentials` isn't in the `layout`, so you don't see it in the form, and the page for linking your account takes care of it. A test (`tests/unit/config-schema.test.ts`) makes sure it stays that way. It also checks that the schema is valid draft-07 JSON Schema (`required` is always an array, never a boolean on a field), that the platform `name` is required, and that the `items` for each detector have no `default`s and don't make `deviceID` `required`. Otherwise, config-ui-x could add an empty entry on a new install, which then fails its own check. The plugin ignores an incomplete entry at startup instead (`validateConfig`) |
+| **Differentiated Errors** | ✅ | A refresh token that isn't valid, rejected API credentials, a 403, and other sign-in errors each have their own message, which says what to do |
+| **Structured Diagnostics** | ✅ | `diagnosticsInterval` (0 / off by default, in the schema and in the code) turns on a regular health line (`devices | rest <live\|connecting\|stopped\|auth-failed> | api p50/p95 (req, err)`). Its REST state follows what the plugin is really doing (mynest-aligned). The number of leaks and the state of the breaker only appear when there's something to say. The line also says `healthy` or `degraded`, with the reasons, such as `circuitBreakerOpen`. The full counters (token expiry, how often the breaker opened, etc.) are in the optional JSON. The reports at startup and shutdown include the config, without the credentials. An error in the diagnostics can't crash Homebridge |
+| **Integration Smoke Tests** | ✅ | `tests/integration/network.test.ts` tests the real transport with `nock`. It never uses the live API |
 
 ---
 
 ## Scope
 
-The plugin targets a single device type (the WiFi Water Leak & Freeze Detector) over a poll-only REST API, and is intentionally kept small, with a dependency-free runtime core (the optional account-linking UI adds a single, dependency-free package). A diagnostics subsystem (periodic health heartbeat with optional structured JSON logging; schema and runtime default `0` / off) keeps the steady-state footprint low. Adding support for other Honeywell Home device types is outlined in [`DEVELOPMENT.md`](../DEVELOPMENT.md).
+The plugin supports one type of device, the WiFi Water Leak & Freeze Detector, over a REST API that can only be polled. It's small on purpose. The plugin itself has no runtime dependencies, and the optional page for linking your account adds one package, which has none of its own. The diagnostics (a regular health line, with optional JSON) are off by default (`0`, in the schema and in the code), so they don't fill the log. [`DEVELOPMENT.md`](../DEVELOPMENT.md) explains how to add support for other Honeywell Home devices.
 
 ---
 
@@ -71,16 +71,16 @@ The plugin targets a single device type (the WiFi Water Leak & Freeze Detector) 
 
 | Category | Assessment |
 |----------|------------|
-| **Security** | Strong; documented config-secret residual risk |
-| **Reliability** | Strong; token-refresh, discovery, polling, and persistence all hardened |
-| **Maintainability** | Strong; small, well-tested (incl. platform/accessory), dependency-free core |
-| **Serviceability** | Good; standard logging plus an opt-in diagnostics/health-heartbeat subsystem |
+| **Security** | Strong. The secrets in the config are still a risk, as described above |
+| **Reliability** | Strong. Token refreshes, finding detectors, polling, and saving the tokens all keep working when something fails |
+| **Maintainability** | Strong. The code is small, well tested (the platform and accessories too), and has no dependencies at its core |
+| **Serviceability** | Good. It has the usual log, and health reports if you turn them on |
 
-A built-in account-linking UI — completing the OAuth2 flow from the plugin settings, with the `get-tokens` script as a command-line fallback — ships in this version. The main remaining item, validation against real hardware, is tracked in the [issue tracker](https://github.com/tbaur/homebridge-myresideo/issues).
+This version has a page in the plugin settings where you link your account with OAuth2. You can also use the `get-tokens` script on the command line. The main thing that's left is to test the plugin with real hardware. The [issue tracker](https://github.com/tbaur/homebridge-myresideo/issues) keeps track of that.
 
 ### Quality gates
 
-- **Tests** — unit + integration (nock-backed) suites, run in CI.
-- **Coverage** — ≥80% gate across statements, branches, functions, and lines for `src/`.
-- **Lint** — ESLint flat config, zero errors.
-- **Audit** — `npm audit` runs in CI on every push and pull request.
+- **Tests:** CI runs the unit tests and the integration tests, which use nock.
+- **Coverage:** ≥80% of the statements, branches, functions, and lines in `src/`.
+- **Lint:** ESLint flat config, with zero errors.
+- **Audit:** CI runs `npm audit` on every pull request, and on every push to the main branch.

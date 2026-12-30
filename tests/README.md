@@ -6,6 +6,6 @@ npm run test:unit      # unit tests only
 npm run test:integration  # integration tests only (no coverage gate)
 ```
 
-- Tests must run with `NODE_ENV=test` (enforced by `tests/setup.js`).
-- No real network calls: transports and the token requester are injectable and stubbed in unit tests; integration tests use `nock`.
-- Coverage threshold: 80% (branches/functions/lines/statements) on the testable core.
+- Tests must run with `NODE_ENV=test`. If it's not set, `tests/setup.js` stops them.
+- Tests never use the real network. Unit tests pass in stand-ins for the transports and the token requester, and integration tests use `nock`.
+- Coverage must be at least 80% for branches, functions, lines, and statements. This counts everything in `src/` except the `index.ts` files and `settings.ts`.

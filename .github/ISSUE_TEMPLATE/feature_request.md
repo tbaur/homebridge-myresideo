@@ -1,26 +1,26 @@
 ---
 name: Feature Request
-about: Suggest an idea for this project
+about: Something you wish the plugin did
 title: '[Feature] '
 labels: enhancement
 assignees: ''
 ---
 
 ## Feature Description
-A clear description of the feature you'd like.
+What would you like the plugin to do?
 
 ## Use Case
-Why do you need this feature? What problem does it solve?
+What would it help you with?
 
 ## Proposed Solution
-How do you think this could be implemented?
+Do you have an idea how it could work?
 
 ## Alternatives Considered
-Any alternative solutions you've considered.
+Is there another way you've tried or thought about?
 
 ## Device Information (if applicable)
 - **Device model**: 
 - **Device type**: (water leak detector / freeze detector)
 
 ## Additional Context
-Any other context, screenshots, or examples.
+Anything else that could help, such as screenshots or examples.
