@@ -30,6 +30,8 @@ What did you see instead?
 
 ## Logs
 
+Paste only this plugin's lines, because Homebridge prints your HomeKit setup code when it starts. Take out API keys, tokens, and anything else that's private.
+
 <details>
 <summary>Click to expand logs</summary>
 
