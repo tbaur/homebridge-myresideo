@@ -19,7 +19,7 @@ The [README](../README.md) shows you how to install the plugin, and has a short 
 - ✅ Health diagnostics (`diagnosticsInterval`, default 0 / off). The plugin logs a regular health line in the same format as the author's other plugins (`devices | rest <state> | api p50/p95 (req, err)`)
   - The REST state is `live` while the plugin polls, `connecting` before polling starts, `auth-failed` for a while after a token refresh failed, and `stopped` at shutdown
   - The line says `healthy` or `degraded`. It's degraded when the circuit breaker is open, many API requests fail, a token refresh failed, the plugin is looking again after an empty device list, or a poll failed for every detector
-  - You only see an active leak, or a circuit breaker that isn't CLOSED, when there is one. The plugin also logs a report when it starts and stops, and a line when the health changes. The full counters are in the optional JSON (`structuredLogs`)
+  - The line only mentions leaks when there's an active one, and the circuit breaker when it isn't CLOSED. The plugin also logs a report when it starts and stops, and an extra line after a report if the health has changed. The full counters are in the optional JSON (`structuredLogs`)
 - ✅ Offline hold (`offlineHoldMinutes`, default 10). A detector must stay unreachable for this long before HomeKit or PagerDuty shows it offline. Until then, HomeKit keeps the last state that the plugin trusts, and a leak still shows and pages at once. In the data for an unreachable detector, the plugin doesn't treat a battery of 0% as a reading, or a dry reading as proof that a leak is over. That's also true after a restart
 - ✅ Detects freezing from the temperature (optional Contact Sensor, for each detector)
 - ✅ Shows the battery level and whether it's low. If the detector doesn't report a level, the plugin doesn't make one up
@@ -30,10 +30,10 @@ The [README](../README.md) shows you how to install the plugin, and has a short 
 - ✅ Saves the refresh and access tokens in its own file in the Homebridge storage folder after every successful refresh. The file is never half-written, on any operating system, and `config.json` stays as it is. If you rename the platform, the plugin still finds the tokens
 - ✅ Tries again after network errors, timeouts, and 5xx or 429 answers, for API requests and token refreshes. It waits longer each time, or as long as `Retry-After` says if a 429 has one
 - ✅ Has a circuit breaker for long Resideo outages. While it's open, requests fail at once. After a pause, one request tests whether Resideo is back. The log shows each change
-- ✅ Keeps looking for your detectors if an outage gets in the way at startup. It also does that after an empty or partial device list, and after a refusal that can pass, such as a 403 or a 404. It never removes a detector while the platform is unstable (degraded, breaker open, or looking again after an empty list)
+- ✅ Keeps looking for your detectors if the search at startup fails because of an outage. It also does that after an empty or partial device list, and after a refusal that can pass, such as a 403 or a 404. It never removes a detector while the platform is unstable (breaker open, sign-in failing, every poll failing, or looking again after an empty list)
 - ✅ Gives every request a time limit, token refreshes included
 - ✅ Keeps secrets out of the log (apikey, bearer/basic auth, access/refresh tokens, consumer secret). Errors from the API only show a short status text, without the query string
-- ✅ Checks your config at startup, and stops with a message that says what to fix. It tells a refresh token that no longer works apart from an API key or secret that's wrong
+- ✅ Checks your config at startup. If a required credential is missing, the plugin stops and says what to fix. If it can't use an option, it logs a warning and keeps running. A refresh token that no longer works and a wrong API key or secret each have their own message
 - ✅ Optional PagerDuty signals (`options.pagerdutySignals`, default off): `leak` (critical), `detector-offline` (error), `low-battery` (warning), `auth-failed` (error), and `cloud-offline` (error). See [PagerDuty](README-DETAILED.md#pagerduty)
   - Each signal covers all your detectors together, and the summary doesn't name the detector
   - `cloud-offline` turns on after 5 minutes without data about any detector, or when Resideo reports every detector offline. It stays off while Resideo refuses the sign-in
@@ -73,7 +73,7 @@ homebridge-myresideo/
 
 ## Quality
 
-- Unit and integration tests with a coverage limit of 80%+ (statements, branches, functions, and lines) for `src/`, not counting the `index.ts` files and the constants in `settings.ts`
+- Unit and integration tests that must cover at least 80% of `src/` (statements, branches, functions, and lines), not counting the `index.ts` files and the constants in `settings.ts`
 - Unit tests for the platform and accessory code, with a stand-in for HAP
 - ESLint without any warnings, which CI enforces with `--max-warnings 0`
 - TypeScript in strict mode, for the plugin and for the tests

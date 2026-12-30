@@ -108,7 +108,7 @@ If a tile says "no leak" or "no freeze", it must mean that a detector said so re
 
 The tile recovers on the next poll that gets an answer. If a detector dries out while Resideo can't reach it, you only see it as dry once Resideo can reach it again.
 
-To measure the hold, and the time since Resideo's last answer, the plugin goes by how long the host has been running, not by its clock. So if the clock is wrong after a power cut and is then corrected, a working tile doesn't change to No Response. Time that the host spends asleep counts.
+To measure the hold, and the time since Resideo's last answer, the plugin uses the time that the host has been running, not the host's clock. So if the clock is wrong after a power cut and is then corrected, a working tile doesn't change to No Response. Time that the host spends asleep counts.
 
 ## Polling and check-in
 
@@ -132,7 +132,7 @@ The hold also works across a short restart. The plugin then uses the state it la
 
 When Homebridge starts, the plugin looks for every water leak detector in all the locations on your account.
 
-It looks again if Resideo refuses one detector, or says that it doesn't exist (404), but still answers for another one. It does that within seconds, and then about once an hour for as long as this goes on. That way, a detector that has left the account is removed without a restart, after the wait described below.
+It looks again if Resideo refuses one detector, or says that it doesn't exist (404), but still answers for another one. It does that after about 15 seconds, and then about once an hour for as long as this goes on. That way, a detector that has left the account is removed without a restart, after the wait described below.
 
 If the search at startup fails, the plugin keeps trying, and waits longer each time, up to about 5 minutes. You don't have to restart Homebridge. Only two answers make it stop, because you have to change the config for either one: Resideo says that the refresh token is no longer valid, or that the Consumer Key or Secret is wrong.
 
@@ -201,7 +201,7 @@ When a page opens and clears:
 - After a restart, a detector that was last known to be wet still counts as wet, and a battery that was last known to be low still counts as low. `detector-offline` only pages once new data arrives.
 - After a restart, a detector may still be offline if the plugin hasn't read it yet, or if it's still inside the offline hold. So it doesn't clear the `detector-offline` page. If `cloud-offline` is open because every detector was offline, that page also waits, until the plugin knows that Resideo can reach one of them.
 - A detector doesn't keep the leak page open for the others if it was last known to be dry, or if it was never reported wet, even while it stays offline. The same is true for `low-battery`.
-- There's one exception. If a detector is offline or missing, and its saved leak state is damaged, nobody knows if it's wet. That detector keeps a leak page from before the restart open until it's back or is removed from HomeKit. It doesn't stop a later leak of another detector from clearing, because then the next leak couldn't page.
+- There's one exception. If a detector is offline or missing, and its saved leak state is damaged, nobody knows if it's wet. That detector keeps a leak page from before the restart open until it's back or is removed from HomeKit. It doesn't stop a later leak of another detector from clearing, because otherwise the next leak couldn't page.
 - A detector that's waiting for [removal](#discovery-and-stale-removal) doesn't stop a page from clearing if it was last known to be dry. If it was last known to be wet, it keeps the leak page open until it's removed.
 - An empty device list doesn't clear `leak`, `detector-offline` or `low-battery`, and it doesn't count as reaching Resideo.
 
@@ -209,7 +209,7 @@ When Resideo refuses some requests but not others:
 
 - If Resideo refuses a detector that the list leaves out, `auth-failed` doesn't turn on.
 - If Resideo refuses one detector and answers for another, the plugin reads the list again first. It only pages if the refused detector is still in the list. While that page is open, the plugin reads the list about once an hour, so the page clears after the detector leaves the account.
-- A device list from Resideo doesn't clear `auth-failed` by itself, because the poll that follows is still running. That poll clears it, but only if it doesn't run into a refused sign-in itself.
+- A device list from Resideo doesn't clear `auth-failed` by itself. The poll that follows clears it, but only if Resideo doesn't refuse the sign-in during that poll.
 
 In the log and on disk:
 

@@ -94,7 +94,7 @@ Authorization: Bearer {accessToken}
 | `currentSensorReadings.humidity` | number | Percent. |
 | `batteryRemaining` | integer | Battery percent. |
 | `hasDeviceCheckedIn` | boolean | Whether the device has checked in recently. |
-| `isDeviceOffline` / `isAlive` | boolean | Whether Resideo can reach the device. `StatusActive` is true if all of these are: `isAlive !== false`, `isDeviceOffline !== true`, `hasDeviceCheckedIn !== false`, and a `lastCheckin` less than 48 hours old. |
+| `isDeviceOffline` / `isAlive` | boolean | Whether Resideo can reach the device. `StatusActive` is true if `isAlive !== false`, `isDeviceOffline !== true`, `hasDeviceCheckedIn !== false`, and `lastCheckin` is less than 48 hours old. |
 | `lastCheckin` | string | When the detector last uploaded. The timestamp has no time zone, so the plugin reads it as UTC, and the limit of 48 hours leaves room for the difference. If the value is missing, it doesn't count as old. |
 | `currentAlarms[]` | array | Active alarms. It's empty when nothing is wrong. According to the published docs, each entry is `{ "type": string, "created": ISO-timestamp }`, with `type` values such as `HighTemperature`, `HighHumidity`, and `DeviceOffline`. If there's any entry, or the device is offline, HomeKit shows a fault (`StatusFault`). |
 | `deviceSettings.temp.low.limit` | number | The low-temperature alert limit set on the device (Celsius). The plugin uses it as the default freeze threshold. |

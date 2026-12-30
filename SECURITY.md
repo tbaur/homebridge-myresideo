@@ -40,7 +40,7 @@ This is what the plugin does to protect you:
 
 ## Token & Credential Handling
 
-- The plugin reads the `consumerKey` (API key), the `consumerSecret`, and the tokens you got when you last linked your account from the Homebridge config. Homebridge stores that config in plain text, so the best protection is to keep other people off that machine.
+- The plugin reads the `consumerKey` (API key), the `consumerSecret`, and the tokens you got when you last linked your account from the Homebridge config. Homebridge stores that config in plain text, so the best protection is to secure that machine and keep other people off it.
 - After every successful refresh, the plugin saves the current refresh and access tokens in its own file in the Homebridge storage folder. Only the user that runs Homebridge can read that file (`0600`). The plugin writes a new file first and then swaps it in, so the file is never half-written. A refresh never reads or changes `config.json`. If you link your account again in the settings, the plugin uses the new tokens and ignores the old file.
 - If you turn on PagerDuty signals, the plugin writes its alert conditions to the signal file of homebridge-pagerduty. That file has no tokens, credentials, or detector names in it.
 - The plugin never writes credentials, tokens, or details of your account to the log. The names of your detectors are in the log, so read it before you share it.

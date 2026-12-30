@@ -118,7 +118,7 @@ The [full troubleshooting list](docs/README-DETAILED.md#troubleshooting) also co
 
 ## Security
 
-When you link your account, the plugin saves OAuth tokens in Homebridge's `config.json`, which is plain text. It never saves your account password. After that, it keeps the newer tokens in its own file in the Homebridge storage folder. Anyone who can read the files on that machine can read the tokens, so remove `credentials` before you post a log or a backup.
+When you link your account, the plugin saves OAuth tokens in Homebridge's `config.json`, which is plain text. It never saves your account password. After that, it keeps the newer tokens in its own file in the Homebridge storage folder. Anyone who can read the files on that machine can read the tokens. Before you post a log or a backup, remove `credentials`, and leave out the plugin's own token file (its name starts with `.homebridge-myresideo-tokens`).
 
 The plugin only talks to Resideo over TLS, and it keeps every credential out of the log. See [SECURITY.md](SECURITY.md).
 
