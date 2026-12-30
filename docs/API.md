@@ -1,14 +1,14 @@
 # Resideo / Honeywell Home API Reference
 
-Account linking: [AUTH.md](AUTH.md). User-facing options: [README-DETAILED.md](README-DETAILED.md).
+[AUTH.md](AUTH.md) explains how to link your account. [README-DETAILED.md](README-DETAILED.md) explains the options.
 
-Evaluation of the API as published at <https://developer.honeywellhome.com>, scoped to what this plugin needs (OAuth2 + Water Leak Detector).
+This page describes the API as published at <https://developer.honeywellhome.com>, but only the parts that this plugin needs: OAuth2 and the Water Leak Detector.
 
-> **Important:** The base host is **`https://api.honeywellhome.com`**. The older `api.honeywell.com` host is deprecated and must not be used.
+> **Important:** Always use the host **`https://api.honeywellhome.com`**. The older `api.honeywell.com` is deprecated, so never use it.
 
 ## Authentication — OAuth2 Authorization Code flow
 
-Every API request requires **both**:
+Every API request needs **both** of these:
 
 1. An OAuth2 **bearer access token** in the `Authorization` header.
 2. The developer **`apikey`** (your Consumer/API Key) as a **query parameter**.
@@ -23,7 +23,7 @@ GET https://api.honeywellhome.com/oauth2/authorize
       &state={opaqueState}
 ```
 
-Resideo redirects back to `{redirectUri}?code={authorizationCode}&state={opaqueState}` (or `?error={oauthError}&state=…` if the user denies / the authorize step fails). This plugin always sends `state` and rejects a mismatched or missing value on the redirect (CSRF protection).
+Resideo then redirects back to `{redirectUri}?code={authorizationCode}&state={opaqueState}`. If the user says no, or this step fails, it redirects to `?error={oauthError}&state=…` instead. This plugin always sends `state`. If the value is missing from the redirect, or doesn't match, the plugin rejects it (CSRF protection).
 
 ### 2. Exchange the code for tokens
 
@@ -57,10 +57,10 @@ grant_type=refresh_token&refresh_token={refreshToken}
 
 Notes:
 
-- `expires_in` is returned **as a string** (~`1799` seconds / ~30 min).
-- The refresh token **rotates** — a new `refresh_token` may be returned and must be persisted, or the next refresh fails.
-- An expired/invalid refresh token returns **`400 invalid_grant`** → the user must re-link their account.
-- Any other failure of this endpoint, apart from a `400` and rejected API credentials (`401`), says nothing about the refresh token, so the plugin retries it.
+- `expires_in` comes back **as a string** (~`1799` seconds / ~30 min).
+- The refresh token **rotates**. The answer may have a new `refresh_token`, and you must save it, or the next refresh fails.
+- If the refresh token has expired or isn't valid, the answer is **`400 invalid_grant`**, and the user must link the account again.
+- Apart from a `400` and rejected API credentials (`401`), a failure here says nothing about the refresh token, so the plugin tries again.
 
 ## Locations
 
@@ -69,7 +69,7 @@ GET https://api.honeywellhome.com/v2/locations?apikey={apikey}
 Authorization: Bearer {accessToken}
 ```
 
-Returns an array of locations; each has a numeric `locationID` and a `devices` array (devices are embedded, so discovery needs only this one call).
+This returns an array of locations. Each one has a numeric `locationID` and a `devices` array. The devices are already in there, so one call is enough to find them all.
 
 ## Water Leak Detector
 
@@ -85,24 +85,24 @@ Authorization: Bearer {accessToken}
 
 | Field | Type | Meaning |
 |---|---|---|
-| `deviceID` | string | Unique device ID (UUID). |
+| `deviceID` | string | The unique ID of the device (UUID). |
 | `deviceClass` | string | `"LeakDetector"` for water leak detectors. |
 | `deviceType` | string | `"Water Leak Detector"`. |
-| `userDefinedDeviceName` | string | Name shown in the Honeywell Home app. |
-| `waterPresent` | boolean | **True when water is detected** (drives Leak Sensor). |
+| `userDefinedDeviceName` | string | The name you see in the Honeywell Home app. |
+| `waterPresent` | boolean | **True when the detector is wet.** This sets the Leak Sensor. |
 | `currentSensorReadings.temperature` | number | Celsius. |
-| `currentSensorReadings.humidity` | number | Percentage. |
+| `currentSensorReadings.humidity` | number | Percent. |
 | `batteryRemaining` | integer | Battery percent. |
-| `hasDeviceCheckedIn` | boolean | Recently checked in. |
-| `isDeviceOffline` / `isAlive` | boolean | Connectivity. `StatusActive` is the AND of `isAlive !== false`, `isDeviceOffline !== true`, `hasDeviceCheckedIn !== false`, and a `lastCheckin` less than 48 hours old. |
-| `lastCheckin` | string | When the detector last uploaded. The timestamp names no time zone, so the plugin reads it as UTC and allows for the difference. A missing value is not treated as old. |
-| `currentAlarms[]` | array | Active alarms; empty on healthy devices. Each entry is `{ "type": string, "created": ISO-timestamp }` per the published docs, with `type` values such as `HighTemperature`, `HighHumidity`, and `DeviceOffline`. The plugin surfaces any non-empty array (and an offline device) as a HomeKit `StatusFault`. |
-| `deviceSettings.temp.low.limit` | number | Configured low-temp alert limit (Celsius) — used as the default freeze threshold. |
+| `hasDeviceCheckedIn` | boolean | Whether the device has checked in recently. |
+| `isDeviceOffline` / `isAlive` | boolean | Whether Resideo can reach the device. `StatusActive` is true if `isAlive !== false`, `isDeviceOffline !== true`, `hasDeviceCheckedIn !== false`, and `lastCheckin` is less than 48 hours old. |
+| `lastCheckin` | string | When the detector last uploaded. The timestamp has no time zone, so the plugin reads it as UTC, and the limit of 48 hours leaves room for the difference. If the value is missing, it doesn't count as old. |
+| `currentAlarms[]` | array | Active alarms. It's empty when nothing is wrong. According to the published docs, each entry is `{ "type": string, "created": ISO-timestamp }`, with `type` values such as `HighTemperature`, `HighHumidity`, and `DeviceOffline`. If there's any entry, or the device is offline, HomeKit shows a fault (`StatusFault`). |
+| `deviceSettings.temp.low.limit` | number | The low-temperature alert limit set on the device (Celsius). The plugin uses it as the default freeze threshold. |
 
 ### Freeze detection
 
-The API exposes no dedicated "freeze" boolean. This plugin derives a freeze condition by comparing `currentSensorReadings.temperature` against a threshold (per-device override → device's `deviceSettings.temp.low.limit` → plugin default of 4°C) and exposes it as an optional HomeKit Contact Sensor.
+The API has no field that says "freezing". So the plugin compares `currentSensorReadings.temperature` with a threshold, and shows the result as an optional HomeKit Contact Sensor. The threshold is the first of these that's set: the one for this detector in your config, the default one in your config, or the device's `deviceSettings.temp.low.limit`. If none is set, it's 4°C.
 
 ## Endpoints not used by this plugin
 
-`thermostats` and `cameras` device types, and the `/devices/waterLeakDetectors/{deviceId}/history` (temperature/humidity history) endpoint, are out of scope.
+The plugin doesn't use the `thermostats` and `cameras` device types, or `/devices/waterLeakDetectors/{deviceId}/history`, which has the temperature and humidity history.

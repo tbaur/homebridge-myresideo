@@ -8,33 +8,33 @@
 [![Homebridge](https://img.shields.io/badge/homebridge-2.x-purple)](https://homebridge.io)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Monitor your **Resideo / Honeywell Home WiFi Water Leak & Freeze Detectors** in Apple HomeKit through Homebridge.
+See your **Resideo / Honeywell Home WiFi Water Leak & Freeze Detectors** in Apple Home, through Homebridge.
 
 ## Features
 
 ### Device Support
-- **Automatic discovery** at startup, across every location on the account. Restart Homebridge to pick up a newly added detector
-- **Leak Sensor** that follows the water-present state on each poll (default every 120s)
-- **Temperature and humidity** as standard HomeKit sensors (each can be hidden). A missing reading is a fault, not a stale value
+- **Finds your detectors** at startup, in every location on your account. If you add a detector later, restart Homebridge to pick it up
+- **Leak Sensor** that shows if the detector is wet, updated on each poll (every 120s by default)
+- **Temperature and humidity** as standard HomeKit sensors. You can hide either one. If a reading is missing, you see a fault, not an old value that looks current
 - **Battery** level and low-battery status
-- **Offline and alarm faults** on the Leak Sensor (for example high humidity)
-- **No Response when the state is not known**, so "no leak" is never an old value or a guess. See [When the state is not known](docs/README-DETAILED.md#when-the-state-is-not-known)
-- **Optional freeze contact sensor** when temperature drops to or below a threshold
+- **Faults** on the Leak Sensor when a detector is offline or has an active alarm, such as high humidity
+- **No Response when the plugin doesn't know the state**, so "no leak" is never an old value or a guess. See [When the state is not known](docs/README-DETAILED.md#when-the-state-is-not-known)
+- **Optional freeze sensor**, a contact sensor that trips when the temperature is at or below a threshold
 
 ### Reliability
-- **OAuth2 tokens refresh before they expire**, and rotated tokens are written to a plugin-owned file under Homebridge storage (not `config.json`)
-- **Retries** for transient network, timeout, 5xx, and 429 errors
-- **Circuit breaker** during a sustained Resideo outage, so polling fails fast
-- **Keeps cached detectors** if the cloud returns an empty or partial list
-- **Diagnostics** *(optional):* periodic health lines in the Homebridge log
-- **PagerDuty** *(optional, off by default):* page when a detector is wet, a detector is offline, a battery is low, Resideo refuses the sign-in, or Resideo has been unreachable for 5 minutes
+- **Keeps you signed in.** The plugin refreshes its OAuth2 tokens before they expire, and saves the new ones in its own file in the Homebridge storage folder, not in `config.json`
+- **Tries again** after network errors, timeouts, and 5xx or 429 answers
+- **Circuit breaker** for long Resideo outages, so the plugin stops sending requests that would only fail
+- **Keeps your detectors in HomeKit** if Resideo sends an empty or partial list
+- **Diagnostics** *(optional):* regular health lines in the Homebridge log
+- **PagerDuty** *(optional, off by default):* pages you when a detector is wet or offline, a battery is low, Resideo refuses the sign-in, or the plugin hasn't reached Resideo for 5 minutes
 
 ### Quality
 - **Strict TypeScript** and a Jest suite with an 80% coverage gate
-- **Secret hygiene:** credentials never reach the log
+- **No secrets in the log.** The plugin never logs your credentials
 - **No analytics**
 
-Every option, poll/check-in detail, and troubleshooting step is in [Detailed documentation](docs/README-DETAILED.md).
+The [detailed documentation](docs/README-DETAILED.md) has every option, how polling works, and what to do when something goes wrong.
 
 ## Quick Start
 
@@ -48,15 +48,15 @@ npm install -g homebridge-myresideo
 
 ### 2. Get API credentials
 
-Create a developer application at [developer.honeywellhome.com](https://developer.honeywellhome.com) to obtain a **Consumer Key (API Key)** and **Consumer Secret (API Secret)**.
+Create a developer application at [developer.honeywellhome.com](https://developer.honeywellhome.com). It gives you a **Consumer Key (API Key)** and a **Consumer Secret (API Secret)**.
 
-Then open this plugin's settings and use **Link your Resideo account**: enter the key and secret, click **Open Resideo sign-in**, approve access, and paste the **full redirect URL** from the address bar. Tokens are exchanged and saved for you.
+Then open this plugin's settings and use **Link your Resideo account**: enter the key and secret, click **Open Resideo sign-in**, approve access, and paste the **full redirect URL** from the address bar. The plugin gets the tokens and saves them for you.
 
-The full walkthrough is in [docs/AUTH.md](docs/AUTH.md). The API is documented in [docs/API.md](docs/API.md).
+[docs/AUTH.md](docs/AUTH.md) goes through this step by step. [docs/API.md](docs/API.md) describes the API.
 
 ### 3. Configure
 
-Use the Homebridge UI (recommended) or add the platform to your config:
+Use the Homebridge UI (recommended), or add the platform to your config:
 
 ```json
 {
@@ -80,7 +80,7 @@ Use the Homebridge UI (recommended) or add the platform to your config:
 
 ### 4. Restart Homebridge
 
-Detectors appear in the Home app after startup discovery. Restart Homebridge after you add a detector to the Honeywell Home account.
+Your detectors appear in the Home app once Homebridge has started and the plugin has found them. If you add a detector to your Honeywell Home account later, restart Homebridge again.
 
 ## Supported Devices
 
@@ -92,41 +92,41 @@ Detectors appear in the Home app after startup discovery. Restart Homebridge aft
 
 | Option | Required | Description |
 |--------|:--------:|-------------|
-| `name` | ✓ | Plugin instance name in the Homebridge log |
-| `credentials.consumerKey` | ✓ | Resideo developer application API Key |
-| `credentials.consumerSecret` | ✓ | Resideo developer application API Secret |
-| `credentials.refreshToken` | ✓ | OAuth2 refresh token (set when linking) |
-| `credentials.accessToken` | | OAuth2 access token (set when linking) |
-| `options.refreshRate` | | Seconds between status polls (default 120, min 30, max 86400) |
-| `options.freezeThresholdCelsius` | | Default freeze threshold in °C (−40 to 40). Unset uses the device's own limit |
-| `options.offlineHoldMinutes` | | Minutes a detector must stay unreachable before it shows offline (default 10, 0 to 60, 0 is off). See [Offline hold](docs/README-DETAILED.md#offline-hold). |
-| `options.diagnosticsInterval` | | Seconds between health-report log lines (default 0, off) |
-| `options.structuredLogs` | | With diagnostics, also emit a JSON line (default false) |
-| `options.pagerdutySignals` | | Page through homebridge-pagerduty. Off until turned on. See [PagerDuty](docs/README-DETAILED.md#pagerduty). |
-| `options.devices[]` | | Per-device overrides, keyed by `deviceID` |
+| `name` | ✓ | The name you see in the Homebridge log |
+| `credentials.consumerKey` | ✓ | The API Key of your Resideo developer application |
+| `credentials.consumerSecret` | ✓ | The API Secret of your Resideo developer application |
+| `credentials.refreshToken` | ✓ | OAuth2 refresh token. You get it when you link your account |
+| `credentials.accessToken` | | OAuth2 access token. You get it when you link your account |
+| `options.refreshRate` | | Seconds between polls (default 120, min 30, max 86400) |
+| `options.freezeThresholdCelsius` | | Default freeze threshold in °C (−40 to 40). If you leave it out, the plugin uses the detector's own limit |
+| `options.offlineHoldMinutes` | | How many minutes a detector must stay unreachable before it shows as offline (default 10, 0 to 60, 0 is off). See [Offline hold](docs/README-DETAILED.md#offline-hold). |
+| `options.diagnosticsInterval` | | Seconds between health lines in the log (default 0, off) |
+| `options.structuredLogs` | | If diagnostics are on, also log each report as a line of JSON (default false) |
+| `options.pagerdutySignals` | | Pages you through homebridge-pagerduty. It's off until you turn it on. See [PagerDuty](docs/README-DETAILED.md#pagerduty). |
+| `options.devices[]` | | Settings for one detector, matched by its `deviceID` |
 
-Per-device overrides and clamp rules are in the [detailed documentation](docs/README-DETAILED.md#full-configuration-reference).
+The [detailed documentation](docs/README-DETAILED.md#full-configuration-reference) lists the settings for one detector, and says what happens if a value is out of range.
 
 ## Not Working?
 
-1. **Check credentials.** Consumer Key/Secret must match your Resideo developer app, and the account must be linked.
-2. **Re-link if prompted.** A "refresh token invalid" log means you need to link again.
-3. **Check the Honeywell Home app.** Detectors must be online there.
-4. **Restart Homebridge** after any config change.
+1. **Check your credentials.** The Consumer Key and Secret must match your Resideo developer app, and your account must be linked.
+2. **Link again if the log asks for it.** If it says "refresh token invalid", you need to link your account again.
+3. **Check the Honeywell Home app.** Your detectors must be online there.
+4. **Restart Homebridge** after you change the config.
 
-The [full troubleshooting list](docs/README-DETAILED.md#troubleshooting) covers empty discovery, stale removal, and how often a detector actually reports.
+The [full troubleshooting list](docs/README-DETAILED.md#troubleshooting) also covers detectors that disappear, tiles that show No Response, and readings that look old.
 
 ## Security
 
-Account linking saves OAuth tokens (not your account password) in Homebridge's plaintext `config.json`. After that, rotated tokens live in a plugin-owned file under Homebridge storage. Anyone who can read files on the host can read those tokens. Redact `credentials` before posting logs or backups.
+When you link your account, the plugin saves OAuth tokens in Homebridge's `config.json`, which is plain text. It never saves your account password. After that, it keeps the newer tokens in its own file in the Homebridge storage folder. Anyone who can read the files on that machine can read the tokens. Before you post a log or a backup, remove `credentials`, and leave out the plugin's own token file (its name starts with `.homebridge-myresideo-tokens`).
 
-The plugin talks to Resideo over TLS only and redacts every credential from its logs. See [SECURITY.md](SECURITY.md).
+The plugin only talks to Resideo over TLS, and it keeps every credential out of the log. See [SECURITY.md](SECURITY.md).
 
 ## Requirements
 
 - Homebridge 2.x
 - Node.js 22, 24, or 26
-- A Resideo developer application and at least one registered water leak detector
+- A Resideo developer application, and at least one water leak detector on your account
 
 ## More Info
 

@@ -1,10 +1,10 @@
 # Contributing to homebridge-myresideo
 
-Thank you for your interest in contributing! This guide will help you get started.
+Thanks for helping out. This page explains how to set up the project, make a change, and open a pull request.
 
 ## Getting Started
 
-You need **Node.js 22, 24, or 26** (the version range the plugin declares in `engines`). CI runs the test suite on Node 22, 24, and 26, so anything you land must pass on all three.
+You need **Node.js 22, 24, or 26**, the versions listed under `engines` in `package.json`. CI runs the tests on Node 22, 24, and 26, and your change must pass on all three.
 
 1. Fork the repository
 2. Clone your fork:
@@ -30,10 +30,10 @@ npm run lint:fix      # Auto-fix style issues
 ### Code Style
 
 - Use `const`/`let`, never `var`
-- Use async/await over raw Promises
+- Use async/await instead of raw Promises
 - Add JSDoc comments for public functions
-- Keep secrets out of logs — route error logging through `sanitizeError`
-- Follow existing code patterns
+- Keep secrets out of the log. Pass errors through `sanitizeError` before you log them
+- Write new code the way the code around it is written
 
 ### Making Changes
 
@@ -42,63 +42,63 @@ npm run lint:fix      # Auto-fix style issues
    git checkout -b feature/your-feature-name
    ```
 2. Make your changes
-3. Add/update tests
-4. Ensure all tests pass: `npm test` (coverage must stay >= 80%)
-5. Ensure linting passes: `npm run lint`
-6. Commit with a descriptive message
+3. Add or update tests
+4. Make sure all tests pass: `npm test` (coverage must stay at 80% or more)
+5. Make sure the linter passes: `npm run lint`
+6. Commit with a message that says what you changed
 
 ### Commit Messages
 
-Follow [Conventional Commits](https://www.conventionalcommits.org). PR titles drive automated releases via release-please, so use prefixes like:
+Use [Conventional Commits](https://www.conventionalcommits.org). release-please reads the PR titles to decide the next release, so start yours with a prefix like these:
 
-- `feat:` - New feature
-- `fix:` - Bug fix
-- `docs:` - Documentation only
-- `test:` - Test changes
-- `refactor:` - Code refactoring
+- `feat:` - A new feature
+- `fix:` - A bug fix
+- `docs:` - Only documentation
+- `test:` - Changes to the tests
+- `refactor:` - Code that's reorganized but does the same thing
 
 Example: `feat: add temperature sensor for leak detectors`
 
 ## Pull Request Process
 
-1. Update documentation if needed
-2. Ensure CI passes (tests, linting)
-3. Request review from maintainers
+1. Update the documentation, if your change affects it
+2. Make sure CI passes (tests, linting)
+3. Ask the maintainer for a review
 
-> `CHANGELOG.md` is generated automatically by release-please from your Conventional Commit / PR titles — do not edit it by hand. See [RELEASING.md](RELEASING.md).
+> Leave `CHANGELOG.md` alone. release-please writes it from the Conventional Commit / PR titles. See [RELEASING.md](RELEASING.md).
 
 ### PR Checklist
 
-- [ ] Tests added/updated
-- [ ] Linting passes
-- [ ] Documentation updated ([README.md](README.md) for install, [docs/README-DETAILED.md](docs/README-DETAILED.md) for options and troubleshooting)
-- [ ] Descriptive PR title (Conventional Commits)
+- [ ] I added or updated tests
+- [ ] The linter passes
+- [ ] I updated the documentation ([README.md](README.md) for install, [docs/README-DETAILED.md](docs/README-DETAILED.md) for options and troubleshooting)
+- [ ] The PR title says what changed (Conventional Commits)
 
 ## Adding Device Support
 
-See [DEVELOPMENT.md](DEVELOPMENT.md#adding-new-device-support) for details on adding support for new Resideo / Honeywell Home devices.
+[DEVELOPMENT.md](DEVELOPMENT.md#adding-new-device-support) explains how to add support for another Resideo / Honeywell Home device.
 
 ## Reporting Bugs
 
-Use the GitHub issue template. Include:
-- Homebridge version
-- Plugin version
-- Node.js version
-- Steps to reproduce
-- Expected vs actual behavior
-- Relevant logs (with sensitive data like API keys/tokens redacted)
+Please use the issue template on GitHub, and include:
+- Your Homebridge version
+- Your plugin version
+- Your Node.js version
+- The steps that cause the problem
+- What you expected, and what happened instead
+- The log lines around the problem. Remove anything sensitive first, such as API keys and tokens
 
 ## Feature Requests
 
-Open an issue with:
-- Clear description of the feature
-- Use case / why it's needed
-- Any implementation ideas
+Open an issue and tell us:
+- What you'd like the plugin to do
+- What it would help you with
+- How it could work, if you have an idea
 
 ## Questions?
 
-Open a discussion on GitHub or check existing issues.
+Open a discussion on GitHub, or look through the existing issues.
 
 ---
 
-Thank you for contributing! 🎉
+Thank you for contributing.
